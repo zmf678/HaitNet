@@ -1,0 +1,883 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+namespace HaitNet
+{
+    internal sealed class MainForm : Form
+    {
+        private readonly Config _config = Config.Load();
+        private ComboBox _accounts;
+        private ComboBox _prefixes;
+        private int _editingIndex = -1;
+        private bool _loadingPrefixes;
+        private RoundButton _showPassword;
+        private Label _lblIp;
+        private Label _lblLast;
+        private ToggleSwitch _startup;
+        private RoundButton _delete;
+        private bool _loadingAccounts;
+        private string _blockedSession = "";
+
+        private RoundTextBox _txtPass;
+        private Segment _segOp;
+        private ToggleSwitch _swAuto;
+        private Label _lblStatus;
+        private Label _lblSub;
+        private StatusDot _dot;
+        private TextBox _txtLog;
+        private RoundButton _btnLogin;
+        private RoundButton _btnSave;
+        private RoundButton _btnStop;
+        private RoundButton _btnWeb;
+        private RoundButton _btnFix;
+        private RoundButton _btnDiag;
+        private RoundButton _btnWifi;
+        private System.Windows.Forms.Timer _timer;
+
+        private volatile bool _busy;
+        private bool _manualQueued;
+        private DateTime _lastLogin = DateTime.MinValue;
+        private DateTime _nextCheck = DateTime.MinValue;
+        private DateTime _nextWifiJoin = DateTime.MinValue;
+
+
+        private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        private const string AppName = "HaitNet";
+
+        [DllImport("user32.dll")]
+        private static extern bool ReleaseCapture();
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, int wParam, int lParam);
+
+        private const int WM_NCLBUTTONDOWN = 0xA1;
+        private const int HTCAPTION = 0x2;
+
+        public MainForm()
+        {
+            FormBorderStyle = FormBorderStyle.None;
+            ClientSize = new Size(936, 665);
+            AutoScaleMode = AutoScaleMode.None;
+            AutoScroll = true;
+            StartPosition = FormStartPosition.CenterScreen;
+            BackColor = Ui.Surface;
+            Font = new Font("Microsoft YaHei UI", 9F);
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
+            catch { Icon = SystemIcons.Shield; }
+            DoubleBuffered = true;
+
+            Rectangle area = Screen.FromPoint(Cursor.Position).WorkingArea;
+            ClientSize = new Size(Math.Min(936, area.Width), Math.Min(665, area.Height));
+            BuildUi();
+            LoadConfigToUi();
+            ApplyAutoStart(_config.AutoStart);
+            Logger.OnLine += AppendLog;
+
+            Logger.Info("程序已启动，正在检查校园网 Wi-Fi");
+            StartTimer();
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ClassStyle |= 0x20000; // CS_DROPSHADOW
+                return cp;
+            }
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            ApplyWindowRegion();
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            ApplyWindowRegion();
+        }
+
+        private void ApplyWindowRegion()
+        {
+            try
+            {
+                if (Width <= 0 || Height <= 0) return;
+                using (GraphicsPath p = Ui.RoundRect(new Rectangle(0, 0, Width, Height), 14))
+                {
+                    Region old = Region;
+                    Region = new Region(p);
+                    if (old != null) old.Dispose();
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        // ------------------------------------------------------------ UI
+
+        private void BuildUi()
+        {
+            AutoScrollMinSize = new Size(912, 640);
+            var brandMark = new RoundButton {
+                Bounds = new Rectangle(24, 17, 38, 38), Radius = 12, Text = "", Glyph = "wifi",
+                AccentColor = Ui.Accent, TextColor = Color.White, TabStop = false
+            };
+            brandMark.MouseDown += DragWindow;
+            Controls.Add(brandMark);
+            var brand = AddLabel(this, "HaitNet", 74, 13, 130, 29, 17F, Ui.Ink, true, "Segoe UI");
+            brand.MouseDown += DragWindow;
+            AddLabel(this, "河南工学院", 76, 43, 120, 19, 8.5F, Ui.Muted, false).MouseDown += DragWindow;
+            MouseDown += DragWindow;
+
+            Label min = WindowButton("—", 830);
+            min.AccessibleName = "最小化";
+            min.Click += delegate { WindowState = FormWindowState.Minimized; };
+            Controls.Add(min);
+            Label close = WindowButton("✕", 874);
+            close.AccessibleName = "退出软件";
+            close.Click += delegate { Close(); };
+            Controls.Add(close);
+
+            var hero = new HeaderPanel { Bounds = new Rectangle(24, 76, 888, 204), BackColor = Ui.Surface };
+            hero.MouseDown += DragWindow;
+            Controls.Add(hero);
+            var pill = new Card { Bounds = new Rectangle(24, 23, 224, 30), Radius = 15,
+                FillColor = Ui.Hex(0x174E45), BorderColor = Ui.Hex(0x35675D) };
+            hero.Controls.Add(pill);
+            _dot = new StatusDot { Location = new Point(12, 11), Size = new Size(9, 9), DotColor = Ui.Hex(0xA4BDB6) };
+            pill.Controls.Add(_dot);
+            _lblStatus = AddLabel(pill, "正在检测校园网…", 28, 2, 185, 26, 9F, Ui.Hex(0xE5FAF2), true);
+            _lblStatus.AccessibleName = "连接状态";
+            _lblSub = AddLabel(hero, "尚未连接", 22, 62, 550, 49, 24F, Color.White, true);
+            _lblIp = AddLabel(hero, "IPv4  —", 26, 115, 244, 26, 10F, Ui.Hex(0xBCE2D6), false, "Consolas");
+            _lblLast = AddLabel(hero, "", 26, 155, 265, 25, 9F, Ui.Hex(0xBCE2D6), false);
+            _btnWifi = AddButton(hero, "查找 Wi-Fi", 540, 120, 152, 44, false, delegate { FindWifi(); });
+            _btnWifi.FillColor = Ui.Hex(0x164D43);
+            _btnWifi.HoverColor = Ui.Hex(0x255F52);
+            _btnWifi.BorderColor = Ui.Hex(0x4E796E);
+            _btnWifi.TextColor = Ui.Hex(0xE0F8F0);
+
+            _btnLogin = AddButton(hero, "一键连接", 540, 56, 316, 54, true, delegate { Connect(); });
+            _btnLogin.AccentColor = Ui.Hex(0xA4F0D6);
+            _btnLogin.TextColor = Ui.Hex(0x103F34);
+            _btnLogin.Font = new Font("Microsoft YaHei UI", 12F, FontStyle.Bold);
+            _btnLogin.Glyph = "arrow";
+            _btnWeb = AddButton(hero, "打开认证页", 704, 120, 152, 44, false, delegate { OpenPortal(); });
+            _btnWeb.FillColor = Ui.Hex(0x164D43);
+            _btnWeb.HoverColor = Ui.Hex(0x255F52);
+            _btnWeb.BorderColor = Ui.Hex(0x4E796E);
+            _btnWeb.TextColor = Ui.Hex(0xE0F8F0);
+
+            var accountCard = new Card { Bounds = new Rectangle(24, 298, 522, 342), Radius = 21 };
+            Controls.Add(accountCard);
+            AddLabel(accountCard, "账号与网络", 22, 16, 230, 32, 14F, Ui.Ink, true);
+            _delete = AddButton(accountCard, "删除账号", 408, 18, 91, 32, false, delegate { DeleteAccount(); });
+            _delete.Ghost = true;
+            _delete.TextColor = Ui.Hex(0x985653);
+            AddLabel(accountCard, "学号 / 账号", 24, 58, 228, 22, 9F, Ui.Muted, false);
+            _accounts = AddDropdown(accountCard, "学号 / 账号", 22, 83, 230);
+            _accounts.SelectionChangeCommitted += delegate { SelectAccount(); };
+            _accounts.TextUpdate += delegate
+            {
+                Account editing = _editingIndex >= 0 ? _config.Accounts[_editingIndex] : null;
+                if (!_loadingAccounts && editing != null && !_accounts.Text.Trim().Equals(editing.Username, StringComparison.OrdinalIgnoreCase))
+                    LoadAccountFields(null, -1);
+            };
+
+            AddLabel(accountCard, "校园网密码", 270, 58, 225, 22, 9F, Ui.Muted, false);
+            _txtPass = new RoundTextBox { Bounds = new Rectangle(268, 83, 232, 38), UseSystemPasswordChar = true };
+            _txtPass.Inner.AccessibleName = "校园网密码";
+            accountCard.Controls.Add(_txtPass);
+            _showPassword = _txtPass.AddAction("显示", "显示密码", delegate { SetPasswordVisible(_txtPass.UseSystemPasswordChar); });
+
+            AddLabel(accountCard, "校园网 Wi-Fi 前缀", 24, 136, 228, 22, 9F, Ui.Muted, false);
+            _prefixes = AddDropdown(accountCard, "校园网 Wi-Fi 前缀", 22, 161, 230);
+            _prefixes.SelectionChangeCommitted += delegate { SelectPrefix(); };
+            AddLabel(accountCard, "运营商", 270, 136, 220, 22, 9F, Ui.Muted, false);
+            _segOp = new Segment { Items = new[] { "本地", "移动", "联通", "电信" },
+                Bounds = new Rectangle(268, 161, 232, 38), AccessibleName = "运营商" };
+            accountCard.Controls.Add(_segOp);
+
+            var line = new Panel { Bounds = new Rectangle(22, 218, 478, 1), BackColor = Ui.Border };
+            accountCard.Controls.Add(line);
+            _swAuto = AddSwitch(accountCard, "自动登录", 22, 234);
+            _startup = AddSwitch(accountCard, "开机启动", 178, 234);
+            _btnSave = AddButton(accountCard, "保存设置", 22, 279, 230, 42, false,
+                delegate { if (SaveForm()) Logger.Info("账号与设置已保存"); });
+            _btnSave.FillColor = Ui.Tint;
+            _btnSave.HoverColor = Ui.Hex(0xDCEFE8);
+            _btnSave.TextColor = Ui.Accent;
+            _btnStop = AddButton(accountCard, "暂停自动登录", 268, 279, 232, 42, false, delegate
+            {
+                _swAuto.Checked = false;
+                bool previous = _config.AutoLogin;
+                _config.AutoLogin = false;
+                if (Persist()) Logger.Info("已关闭自动登录");
+                else _swAuto.Checked = _config.AutoLogin = previous;
+            });
+
+            var diagnostics = new Card { Bounds = new Rectangle(564, 298, 348, 342), Radius = 21 };
+            Controls.Add(diagnostics);
+            AddLabel(diagnostics, "运行日志", 21, 16, 200, 32, 14F, Ui.Ink, true);
+            var clear = AddButton(diagnostics, "清空", 269, 18, 59, 32, false, delegate { _txtLog.Clear(); });
+            clear.Ghost = true;
+            clear.TextColor = Ui.Muted;
+            var console = new Card { Bounds = new Rectangle(20, 61, 308, 200), Radius = 13,
+                FillColor = Ui.Hex(0xF3F8F6), BorderColor = Ui.Border };
+            diagnostics.Controls.Add(console);
+            _txtLog = new TextBox {
+                Bounds = new Rectangle(11, 11, 286, 177), Multiline = true, ReadOnly = true,
+                ScrollBars = ScrollBars.Vertical, BorderStyle = BorderStyle.None, BackColor = console.FillColor,
+                ForeColor = Ui.Ink, Font = new Font("Microsoft YaHei UI", 9F), AccessibleName = "运行日志"
+            };
+            console.Controls.Add(_txtLog);
+            _btnDiag = AddButton(diagnostics, "网络诊断", 20, 279, 147, 42, false, delegate { DoDiagnose(); });
+            _btnFix = AddButton(diagnostics, "修复网络", 180, 279, 148, 42, false, delegate { DoRepair(); });
+
+        }
+
+        private static Label AddLabel(Control parent, string text, int x, int y, int width, int height, float size,
+            Color color, bool bold, string family = "Microsoft YaHei UI")
+        {
+            var label = new Label {
+                Text = text, Bounds = new Rectangle(x, y, width, height), ForeColor = color,
+                Font = new Font(family, size, bold ? FontStyle.Bold : FontStyle.Regular),
+                BackColor = Color.Transparent, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true
+            };
+            parent.Controls.Add(label);
+            return label;
+        }
+
+        private static RoundButton AddButton(Control parent, string text, int x, int y, int width, int height,
+            bool accent, EventHandler click)
+        {
+            var button = new RoundButton {
+                Text = text, Bounds = new Rectangle(x, y, width, height), Radius = 11,
+                Accent = accent, TextColor = accent ? Color.White : Ui.Ink
+            };
+            button.Click += click;
+            parent.Controls.Add(button);
+            return button;
+        }
+
+        private static ComboBox AddDropdown(Control parent, string name, int x, int y, int width)
+        {
+            var frame = new Card { Bounds = new Rectangle(x, y, width, 38), Radius = 10 };
+            var box = new ComboBox {
+                Bounds = new Rectangle(7, 6, width - 14, 26), DropDownStyle = ComboBoxStyle.DropDown,
+                FlatStyle = FlatStyle.Flat, Font = new Font("Microsoft YaHei UI", 10F),
+                ForeColor = Ui.Ink, BackColor = Color.White, AccessibleName = name, MaxDropDownItems = 8,
+                DropDownWidth = width
+            };
+            box.Enter += delegate { frame.BorderColor = Ui.Accent; frame.Invalidate(); };
+            box.Leave += delegate { frame.BorderColor = Ui.Border; frame.Invalidate(); };
+            frame.Controls.Add(box);
+            parent.Controls.Add(frame);
+            return box;
+        }
+
+        private static ToggleSwitch AddSwitch(Control parent, string title, int x, int y)
+        {
+            var toggle = new ToggleSwitch { Location = new Point(x, y), AccessibleName = title };
+            parent.Controls.Add(toggle);
+            Label label = AddLabel(parent, title, x + 52, y, 98, 25, 9F, Ui.Ink, false);
+            label.Click += delegate { toggle.Checked = !toggle.Checked; };
+            return toggle;
+        }
+
+        private Label WindowButton(string glyph, int x)
+        {
+            var button = new Label {
+                Text = glyph, Bounds = new Rectangle(x, 18, 38, 34), TextAlign = ContentAlignment.MiddleCenter,
+                Font = new Font("Segoe UI", 11F), ForeColor = Ui.Muted, Cursor = Cursors.Hand
+            };
+            button.MouseEnter += delegate { button.BackColor = Ui.Hex(0xDCEBE5); };
+            button.MouseLeave += delegate { button.BackColor = Ui.Surface; };
+            return button;
+        }
+
+        private void DragWindow(object sender, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left) return;
+            ReleaseCapture();
+            SendMessage(Handle, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (_timer != null) _timer.Stop();
+            Logger.OnLine -= AppendLog;
+            base.OnFormClosing(e);
+        }
+
+        // ------------------------------------------------------------ 配置
+
+        private void LoadConfigToUi()
+        {
+            _swAuto.Checked = _config.AutoLogin;
+            _startup.Checked = _config.AutoStart;
+            LoadPrefixes();
+            LoadAccounts();
+        }
+
+        private void LoadAccounts()
+        {
+            _loadingAccounts = true;
+            _accounts.Items.Clear();
+            _accounts.Items.Add("＋ 新增账号");
+            foreach (Account account in _config.Accounts) _accounts.Items.Add(account);
+            _accounts.Text = _config.Active == null ? "" : _config.Active.Username;
+            LoadAccountFields(_config.Active, _config.Selected);
+            _loadingAccounts = false;
+        }
+
+        private void LoadAccountFields(Account account, int index)
+        {
+            _editingIndex = index;
+            SetPasswordVisible(false);
+            _txtPass.Text = account == null ? "" : account.Password;
+            _segOp.SelectedIndex = account == null ? 0 : Math.Max(0, Math.Min(3, account.Operator));
+            _delete.Enabled = account != null;
+        }
+
+        private void SetPasswordVisible(bool visible)
+        {
+            _txtPass.UseSystemPasswordChar = !visible;
+            _showPassword.Text = visible ? "隐藏" : "显示";
+            _showPassword.AccessibleName = visible ? "隐藏密码" : "显示密码";
+        }
+
+        private void SelectAccount()
+        {
+            if (_loadingAccounts) return;
+            int index = _accounts.SelectedIndex - 1;
+            if (index < 0)
+            {
+                _accounts.SelectedIndex = -1;
+                _accounts.Text = "";
+                LoadAccountFields(null, -1);
+                return;
+            }
+            int previous = _config.Selected;
+            _config.Selected = index;
+            if (!Persist()) _config.Selected = previous;
+            LoadAccounts();
+            _blockedSession = "";
+            _nextCheck = DateTime.MinValue;
+        }
+
+        private void DeleteAccount()
+        {
+            int index = _editingIndex;
+            if (index < 0) return;
+            if (MessageBox.Show("删除选中的已保存账号？", "校园网助手",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            Account account = _config.Accounts[index];
+            _config.Accounts.RemoveAt(index);
+            _config.Selected = Math.Min(index, _config.Accounts.Count - 1);
+            if (!Persist())
+            {
+                _config.Accounts.Insert(index, account);
+                _config.Selected = index;
+            }
+            LoadAccounts();
+            _blockedSession = "";
+        }
+
+        private void LoadPrefixes()
+        {
+            _loadingPrefixes = true;
+            _prefixes.Items.Clear();
+            foreach (string prefix in CampusWifi.Preferred) _prefixes.Items.Add(prefix);
+            foreach (string prefix in _config.Prefixes)
+            {
+                bool exists = false;
+                foreach (string item in _prefixes.Items)
+                    if (item.Equals(prefix, StringComparison.OrdinalIgnoreCase)) exists = true;
+                if (!exists) _prefixes.Items.Add(prefix);
+            }
+            _prefixes.Text = _config.SsidPrefix;
+            _loadingPrefixes = false;
+        }
+
+        private void SelectPrefix()
+        {
+            if (_loadingPrefixes || _prefixes.SelectedItem == null) return;
+            string previous = _config.SsidPrefix;
+            string target = _config.Target;
+            _config.SsidPrefix = _prefixes.SelectedItem.ToString();
+            _config.Target = CampusWifi.ExplicitTarget(_config.SsidPrefix);
+            if (!Persist())
+            {
+                _config.SsidPrefix = previous;
+                _config.Target = target;
+                LoadPrefixes();
+            }
+            _blockedSession = "";
+            _nextCheck = DateTime.MinValue;
+        }
+
+        private bool SaveForm()
+        {
+            string username = _accounts.Text.Trim();
+            string password = _txtPass.Text;
+            if (username.Length == 0 || string.IsNullOrWhiteSpace(password))
+            {
+                MessageBox.Show("请先填写学号和密码。", "校园网助手", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
+            string wifi = _prefixes.Text.Trim();
+            if (wifi.Length == 0) wifi = CampusWifi.DefaultPrefix;
+            if (!CampusWifi.IsSsid(wifi))
+            {
+                MessageBox.Show("请输入有效的 Wi-Fi 前缀（最多 32 字节）。", "校园网助手",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
+
+            Account account = new Account { Username = username, Password = password, Operator = _segOp.SelectedIndex };
+            int index = _config.Accounts.FindIndex(a => a.Username.Equals(username, StringComparison.OrdinalIgnoreCase)
+                && a.Operator == account.Operator);
+            int previous = _config.Selected;
+            Account old = index >= 0 ? _config.Accounts[index] : null;
+            if (old == null)
+            {
+                index = _config.Accounts.Count;
+                _config.Accounts.Add(account);
+            }
+            else _config.Accounts[index] = account;
+            _config.Selected = index;
+            string prefix = _config.SsidPrefix;
+            string target = _config.Target;
+            bool autoLogin = _config.AutoLogin;
+            bool autoStart = _config.AutoStart;
+            int prefixCount = _config.Prefixes.Count;
+            _config.SsidPrefix = wifi;
+            _config.AddPrefix(wifi);
+            _config.Target = CampusWifi.ExplicitTarget(wifi);
+            _config.AutoLogin = _swAuto.Checked;
+            _config.AutoStart = _startup.Checked;
+            if (!Persist())
+            {
+                if (old == null) _config.Accounts.RemoveAt(index);
+                else _config.Accounts[index] = old;
+                if (_config.Prefixes.Count > prefixCount) _config.Prefixes.RemoveAt(prefixCount);
+                _config.Selected = previous;
+                _config.SsidPrefix = prefix;
+                _config.Target = target;
+                _config.AutoLogin = autoLogin;
+                _config.AutoStart = autoStart;
+                return false;
+            }
+            ApplyAutoStart(_config.AutoStart);
+            LoadAccounts();
+            LoadPrefixes();
+            _blockedSession = "";
+            _nextCheck = DateTime.MinValue;
+            return true;
+        }
+
+        private bool Persist()
+        {
+            try
+            {
+                _config.Save();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("保存配置失败：" + ex.GetType().Name);
+                MessageBox.Show("无法保存账号配置，请查看运行日志。", "校园网助手",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
+        }
+
+        private void ApplyAutoStart(bool enabled)
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunKey, true))
+                {
+                    if (key == null) return;
+                    if (enabled)
+                        key.SetValue(AppName, "\"" + Application.ExecutablePath + "\"");
+                    else
+                        key.DeleteValue(AppName, false);
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn("设置开机自启失败：" + ex.Message);
+            }
+        }
+
+        // ------------------------------------------------------------ 定时与状态
+
+        private void StartTimer()
+        {
+            _timer = new System.Windows.Forms.Timer();
+            _timer.Interval = 1000;
+            _timer.Tick += OnTimerTick;
+            _timer.Start();
+        }
+
+        private void OnTimerTick(object sender, EventArgs e)
+        {
+            if (!_busy && DateTime.Now >= _nextCheck) RunConnection(false, false, false);
+        }
+
+        private void RenderStatus(string message, CampusWifi wifi, bool online)
+        {
+            _lblStatus.Text = message;
+            _dot.DotColor = online ? Ui.Hex(0x92E9B4) :
+                wifi.Matches(_config.SsidPrefix) ? Ui.Hex(0xF7CE82) : Ui.Hex(0xABC3BD);
+            _dot.Invalidate();
+            _lblSub.Text = wifi.Ssid.Length == 0 ? "尚未连接" : wifi.Ssid;
+            _lblIp.Text = "IPv4  " + (wifi.Address == null ? "—" : wifi.Address.ToString());
+            _lblLast.Text = _lastLogin == DateTime.MinValue ? "" : "上次认证  " + _lastLogin.ToString("HH:mm:ss");
+        }
+
+        private void Connect()
+        {
+            if (!SaveForm()) return;
+            if (_busy)
+            {
+                _manualQueued = true;
+                Logger.Info("当前检查结束后开始一键连接");
+                return;
+            }
+            RunConnection(true, false, false);
+        }
+
+        private void DoCheckAsync() { RunConnection(false, true, false); }
+        private void DoDiagnose() { RunConnection(false, true, false); }
+        private void DoRepair() { RunConnection(true, false, true); }
+
+        private void RunConnection(bool manual, bool diagnose, bool repair, string requestedSsid = "")
+        {
+            if (_busy) return;
+            _busy = true;
+            if (manual) SetButtons(false);
+            Account account = _config.Active;
+            string prefix = _config.SsidPrefix;
+            string target = requestedSsid.Length > 0 ? requestedSsid : manual ? _config.Target : "";
+            bool authenticate = manual || (!diagnose && _config.AutoLogin);
+            bool autoJoin = !manual && !diagnose && authenticate && _config.AutoStart && account != null &&
+                DateTime.Now >= _nextWifiJoin;
+            string preferred = _config.Target;
+            string blocked = _blockedSession;
+            int delay = Math.Max(10, _config.IntervalSec);
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                CampusWifi wifi = new CampusWifi();
+                LoginResult result = null;
+                string status = "等待校园网 Wi-Fi";
+                string session = "";
+                bool triedAutoJoin = false;
+                try
+                {
+                    wifi = NetInfo.ReadWifi(prefix);
+                    bool chooseAutomatically = manual && target.Length == 0;
+                    if (manual && requestedSsid.Length == 0 && (target.Length > 0 ? !wifi.Ssid.Equals(target, StringComparison.OrdinalIgnoreCase) : !wifi.Matches(prefix)))
+                    {
+                        string join = target.Length > 0 ? target : NetInfo.VisiblePreferred(prefix);
+                        if (join.Length == 0 || !NetInfo.Join(join, wifi, Logger.Info))
+                            throw new InvalidOperationException("无法连接校园网，请确认 Wi-Fi 已开启、信号可见，并允许 Windows 读取 Wi-Fi 名称");
+                        target = join;
+                    }
+                    if (autoJoin && wifi.Ssid.Length == 0 && wifi.Interface.Length > 0)
+                    {
+                        string join = preferred.Length > 0 ? preferred : NetInfo.VisiblePreferred(prefix);
+                        if (join.Length > 0)
+                        {
+                            triedAutoJoin = true;
+                            NetInfo.Join(join, wifi, Logger.Info);
+                        }
+                    }
+                    var wait = Stopwatch.StartNew();
+                    string lastStage = "";
+                    bool triedAlternate = false;
+                    do
+                    {
+                        wifi = NetInfo.ReadWifi(prefix);
+                        bool campus = wifi.Matches(prefix) && (target.Length == 0 ||
+                            wifi.Ssid.Equals(target, StringComparison.OrdinalIgnoreCase));
+                        if (chooseAutomatically && !campus && !triedAlternate && target.Length > 0 &&
+                            wait.Elapsed.TotalSeconds >= 15)
+                        {
+                            triedAlternate = true;
+                            string alternate = NetInfo.VisiblePreferred(prefix, target);
+                            if (alternate.Length > 0 && NetInfo.Join(alternate, wifi, Logger.Info)) target = alternate;
+                        }
+                        if (repair && campus)
+                        {
+                            Logger.Info(NetInfo.RenewDhcp(wifi) ? "校园网网卡已续租" : "校园网网卡续租未完成");
+                            repair = false;
+                            wifi = NetInfo.ReadWifi(prefix);
+                        }
+
+                        status = !campus ? "等待校园网 Wi-Fi" :
+                            wifi.Address == null ? "等待校园网 IP" : "等待认证服务器";
+                        if (status != lastStage && (manual || !campus || wifi.Address == null))
+                        {
+                            CampusWifi current = wifi;
+                            string stage = status;
+                            SafeUi(delegate { RenderStatus(stage, current, false); });
+                            if (manual) Logger.Info(stage);
+                            lastStage = status;
+                        }
+                        if (campus && wifi.Address != null)
+                        {
+                            session = wifi.Ssid + "|" + wifi.Address;
+                            if (!authenticate || account == null || string.IsNullOrWhiteSpace(account.Password) || (!manual && session == blocked))
+                            {
+                                bool online = NetInfo.Probe(wifi.Address);
+                                status = online ? "已联网" : session == blocked ? "请检查账号或打开认证页" : "校园网待认证";
+                                break;
+                            }
+                            result = new PortalClient(wifi.Address).Login(account.Username, account.Password,
+                                account.Operator, Logger.Info);
+                            if (!result.Retryable)
+                            {
+                                status = result.Ok ? (result.AlreadyOnline ? "已联网" : "已认证") : "请检查账号或打开认证页";
+                                break;
+                            }
+                            status = "等待认证服务器";
+                        }
+                        if (!manual || wait.Elapsed.TotalSeconds >= 110) break;
+                        Thread.Sleep(1800);
+                    } while (true);
+
+                    if (diagnose || (manual && (result == null || result.Retryable)))
+                    {
+                        Logger.Info("诊断：Wi-Fi " + wifi.Ssid + "，网卡 " + wifi.Interface +
+                            "，IPv4 " + wifi.Address + "，网关 " + wifi.Gateway + "，" + status);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    status = "连接未完成";
+                    Logger.Warn(ex is InvalidOperationException ? ex.Message : "检查失败：" + ex.GetType().Name);
+                }
+                SafeUi(delegate
+                {
+                    _busy = false;
+                    if (manual) SetButtons(true);
+                    if (triedAutoJoin) _nextWifiJoin = DateTime.Now.AddSeconds(15);
+                    if (result != null && result.Ok && !result.AlreadyOnline)
+                        _lastLogin = DateTime.Now;
+                    if (account == _config.Active && prefix == _config.SsidPrefix)
+                        _blockedSession = result != null && !result.Ok && !result.Retryable ? session :
+                            session == blocked && result == null ? blocked : "";
+                    if (result != null && (manual || !result.Retryable))
+                        Logger.Info(result.Message);
+                    _nextCheck = DateTime.Now.AddSeconds(account != _config.Active ? 0 :
+                        status.StartsWith("等待", StringComparison.Ordinal) ? 4 : delay);
+                    RenderStatus(status, wifi, status == "已联网" || status == "已认证");
+                    if (_manualQueued)
+                    {
+                        _manualQueued = false;
+                        RunConnection(true, false, false);
+                    }
+                });
+            });
+        }
+
+        private void FindWifi()
+        {
+            if (!_btnWifi.Enabled) return;
+            _btnWifi.Enabled = false;
+            _btnWifi.Text = "正在读取…";
+            string prefix = _config.SsidPrefix;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                CampusWifi current = null;
+                WifiChoice[] choices = new WifiChoice[0];
+                try
+                {
+                    current = NetInfo.ReadWifi(prefix);
+                    choices = NetInfo.ListWifi(current);
+                }
+                catch (Exception ex) { Logger.Warn("读取 Wi-Fi 列表失败：" + ex.GetType().Name); }
+                SafeUi(delegate
+                {
+                    _btnWifi.Enabled = _btnLogin.Enabled;
+                    _btnWifi.Text = "查找 Wi-Fi";
+                    if (!_btnWifi.Enabled) return;
+                    ShowWifiChoices(current, choices);
+                });
+            });
+        }
+
+        private void ShowWifiChoices(CampusWifi current, WifiChoice[] choices)
+        {
+            WifiChoice selected = null;
+            using (var dialog = new Form {
+                Text = "选择 Wi-Fi", StartPosition = FormStartPosition.CenterParent, ClientSize = new Size(430, 376),
+                FormBorderStyle = FormBorderStyle.FixedDialog, MinimizeBox = false, MaximizeBox = false,
+                ShowInTaskbar = false, BackColor = Ui.Surface, Font = Font
+            })
+            {
+                AddLabel(dialog, "附近的 Wi-Fi", 20, 10, 385, 40, 15F, Ui.Ink, true);
+                var list = new ListBox {
+                    Bounds = new Rectangle(20, 58, 390, 244), BorderStyle = BorderStyle.FixedSingle,
+                    Font = new Font("Microsoft YaHei UI", 10F), ForeColor = Ui.Ink,
+                    AccessibleName = "附近的 Wi-Fi"
+                };
+                dialog.Controls.Add(list);
+                list.Items.AddRange(choices);
+                if (choices.Length == 0)
+                    AddLabel(dialog, "未读取到网络，可在系统 Wi-Fi 界面连接。", 31, 75, 366, 39, 10F, Ui.Muted, false).BringToFront();
+                else list.SelectedIndex = 0;
+                EventHandler connect = delegate
+                {
+                    selected = list.SelectedItem as WifiChoice;
+                    if (selected != null) dialog.DialogResult = DialogResult.OK;
+                };
+                list.DoubleClick += connect;
+                list.KeyDown += delegate(object sender, KeyEventArgs args)
+                {
+                    if (args.KeyCode == Keys.Enter) { args.Handled = true; connect(sender, args); }
+                };
+                AddButton(dialog, "系统 Wi-Fi", 20, 318, 116, 38, false, delegate
+                {
+                    dialog.Close();
+                    OpenSystemWifi();
+                });
+                var join = AddButton(dialog, "连接所选网络", 244, 318, 166, 38, true, connect);
+                join.Enabled = choices.Length > 0;
+                dialog.ShowDialog(this);
+            }
+            if (selected == null) return;
+            bool campus = CampusWifi.Matches(selected.Ssid, CampusWifi.DefaultPrefix) ||
+                CampusWifi.Matches(selected.Ssid, _config.SsidPrefix);
+            if (campus && (selected.Open || selected.Connected))
+            {
+                string previous = _config.SsidPrefix;
+                string previousTarget = _config.Target;
+                int previousCount = _config.Prefixes.Count;
+                _config.SsidPrefix = selected.Ssid;
+                _config.Target = CampusWifi.ExplicitTarget(selected.Ssid);
+                _config.AddPrefix(selected.Ssid);
+                if (!Persist())
+                {
+                    _config.SsidPrefix = previous;
+                    _config.Target = previousTarget;
+                    if (_config.Prefixes.Count > previousCount) _config.Prefixes.RemoveAt(previousCount);
+                }
+                LoadPrefixes();
+                _blockedSession = "";
+                if (selected.Connected) _nextCheck = DateTime.MinValue;
+            }
+            if (selected.Connected) return;
+            if (current == null || (!selected.Open && !selected.Saved))
+            {
+                OpenSystemWifi();
+                return;
+            }
+
+            string ssid = selected.Ssid;
+            bool open = selected.Open;
+            _btnWifi.Enabled = false;
+            _btnWifi.Text = "正在连接…";
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                bool joined = false;
+                try { joined = NetInfo.Join(ssid, current, Logger.Info, open); }
+                catch (Exception ex) { Logger.Warn("连接 Wi-Fi 失败：" + ex.GetType().Name); }
+                SafeUi(delegate
+                {
+                    _btnWifi.Enabled = true;
+                    _btnWifi.Text = "查找 Wi-Fi";
+                    if (joined && campus && _config.Active != null && !_busy)
+                        RunConnection(true, false, false, ssid);
+                    else if (joined) _nextCheck = DateTime.MinValue;
+                    else OpenSystemWifi();
+                });
+            });
+        }
+
+        private void OpenSystemWifi()
+        {
+            try { Process.Start("ms-availablenetworks:"); }
+            catch (Exception ex) { Logger.Warn("打开系统 Wi-Fi 失败：" + ex.GetType().Name); }
+        }
+
+        private void OpenPortal()
+        {
+            string prefix = _config.SsidPrefix;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    CampusWifi wifi = NetInfo.ReadWifi(prefix);
+                    if (!wifi.Matches(prefix) || wifi.Address == null)
+                    {
+                        Logger.Warn("请先连接校园网并等待获取 IP");
+                        return;
+                    }
+                    Process.Start(PortalClient.DirectUrl(wifi.Address));
+                    Logger.Info("已打开校园网认证页");
+                }
+                catch (Exception ex)
+                {
+                    Logger.Warn("打开浏览器失败：" + ex.GetType().Name);
+                }
+            });
+        }
+
+        private void SetButtons(bool enabled)
+        {
+            _btnLogin.Enabled = enabled;
+            _btnLogin.Text = enabled ? "一键连接" : "连接中…";
+            _btnSave.Enabled = enabled;
+            _btnStop.Enabled = enabled;
+            _btnWeb.Enabled = enabled;
+            _btnFix.Enabled = enabled;
+            _btnDiag.Enabled = enabled;
+            _btnWifi.Enabled = enabled;
+            _accounts.Enabled = enabled;
+            _delete.Enabled = enabled && _editingIndex >= 0;
+            _prefixes.Enabled = enabled;
+            _txtPass.Enabled = enabled;
+            _segOp.Enabled = enabled;
+            if (!enabled) SetPasswordVisible(false);
+        }
+
+        private void AppendLog(string line)
+        {
+            SafeUi(delegate
+            {
+                if (_txtLog.TextLength > 60000)
+                {
+                    _txtLog.Text = _txtLog.Text.Substring(_txtLog.TextLength - 30000);
+                }
+                _txtLog.AppendText(line + Environment.NewLine);
+            });
+        }
+
+        private void SafeUi(MethodInvoker action)
+        {
+            if (IsDisposed) return;
+            try
+            {
+                if (InvokeRequired) BeginInvoke(action);
+                else action();
+            }
+            catch
+            {
+            }
+        }
+
+    }
+}

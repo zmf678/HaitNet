@@ -1,0 +1,238 @@
+using System;
+using System.Diagnostics;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace HaitNet
+{
+    internal sealed class CampusWifi
+    {
+        public const string DefaultPrefix = "HAIT-Student";
+        public static readonly string[] Preferred = { "HAIT-Student-5G-13", "HAIT-Student" };
+
+        public string Ssid = "";
+        public string Interface = "";
+        public string Gateway = "";
+        public IPAddress Address;
+
+        public bool Matches(string prefix) { return Matches(Ssid, prefix); }
+
+        public static bool Matches(string ssid, string prefix)
+        {
+            if (ssid.Length == 0) return false;
+            if (string.IsNullOrEmpty(prefix) || prefix.Equals(DefaultPrefix, StringComparison.OrdinalIgnoreCase))
+                return Regex.IsMatch(ssid, @"^HAIT-Student(?:-(?:5G-)?[0-9]+)?$", RegexOptions.IgnoreCase);
+            return ssid.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static string ExplicitTarget(string prefix)
+        {
+            return Preferred.FirstOrDefault(ssid => ssid != DefaultPrefix && ssid.Equals(prefix, StringComparison.OrdinalIgnoreCase)) ?? "";
+        }
+
+        public static bool IsSsid(string ssid)
+        {
+            return !string.IsNullOrWhiteSpace(ssid) && Encoding.UTF8.GetByteCount(ssid) <= 32 &&
+                ssid.IndexOfAny(new[] { '"', '\\', '\r', '\n', '\0' }) < 0;
+        }
+    }
+
+    internal sealed class WifiChoice
+    {
+        public string Ssid;
+        public bool Open;
+        public bool Saved;
+        public bool Connected;
+        public override string ToString()
+        {
+            return Ssid + (Connected ? "   ·   已连接" : Saved ? "   ·   已保存" : Open ? "   ·   开放" : "   ·   需要密码");
+        }
+    }
+
+    internal static class NetInfo
+    {
+        private const string ConnectivityProbe = "http://connect.rom.miui.com/generate_204";
+
+        public static CampusWifi ReadWifi(string prefix)
+        {
+            CampusWifi result = new CampusWifi();
+            string output = Run("netsh", "wlan show interfaces", 3000);
+            NetworkInterface[] adapters = NetworkInterface.GetAllNetworkInterfaces();
+            foreach (Match entry in Regex.Matches(output, @"(?im)^[ \t]*GUID[ \t]*:[ \t]*([0-9a-f-]+)[^\r\n]*(?<details>[\s\S]*?)(?=^[ \t]*GUID[ \t]*:|\z)"))
+            {
+                Guid id;
+                if (!Guid.TryParse(entry.Groups[1].Value, out id)) continue;
+                NetworkInterface adapter = adapters.FirstOrDefault(nic =>
+                    nic.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 &&
+                    nic.Id.Trim('{', '}').Equals(id.ToString(), StringComparison.OrdinalIgnoreCase));
+                if (adapter == null) continue;
+                Match ssid = Regex.Match(entry.Groups["details"].Value, @"(?m)^[ \t]*SSID[ \t]*:[ \t]*([^\r\n]+)");
+                CampusWifi wifi = new CampusWifi { Interface = adapter.Name, Ssid = ssid.Groups[1].Value.Trim() };
+                if (adapter.OperationalStatus == OperationalStatus.Up && wifi.Ssid.Length > 0)
+                {
+                    IPInterfaceProperties props = adapter.GetIPProperties();
+                    var gateway = props.GatewayAddresses.FirstOrDefault(g => g.Address.AddressFamily == AddressFamily.InterNetwork
+                        && !g.Address.Equals(IPAddress.Any));
+                    if (gateway != null) wifi.Gateway = gateway.Address.ToString();
+                    var address = props.UnicastAddresses.FirstOrDefault(a => a.Address.AddressFamily == AddressFamily.InterNetwork &&
+                        a.DuplicateAddressDetectionState == DuplicateAddressDetectionState.Preferred &&
+                        !a.Address.ToString().StartsWith("169.254.") && !IPAddress.IsLoopback(a.Address));
+                    if (address != null) wifi.Address = address.Address;
+                }
+                if (wifi.Matches(prefix)) return wifi;
+                if (result.Interface.Length == 0 || wifi.Ssid.Length > 0) result = wifi;
+            }
+            return result;
+        }
+
+        public static bool Join(string target, CampusWifi wifi, Action<string> log, bool createOpenProfile = true)
+        {
+            if (!CampusWifi.IsSsid(target) || wifi.Interface.Length == 0) return false;
+            string name = " name=\"" + target + "\"";
+            string adapter = " interface=\"" + wifi.Interface + "\"";
+            int code;
+            Run("netsh", "wlan show profile" + name + adapter, 4000, out code);
+            if (code != 0)
+            {
+                if (!createOpenProfile) return false;
+                string xmlName = System.Security.SecurityElement.Escape(target);
+                string profile = "<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\">" +
+                    "<name>" + xmlName + "</name><SSIDConfig><SSID><name>" + xmlName +
+                    "</name></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>auto</connectionMode>" +
+                    "<MSM><security><authEncryption><authentication>open</authentication><encryption>none</encryption>" +
+                    "<useOneX>false</useOneX></authEncryption></security></MSM></WLANProfile>";
+                string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".xml");
+                try
+                {
+                    File.WriteAllText(path, profile, new UTF8Encoding(false));
+                    Run("netsh", "wlan add profile filename=\"" + path + "\" user=current" + adapter, 5000, out code);
+                    if (code != 0) return false;
+                }
+                finally { File.Delete(path); }
+            }
+            log("正在连接 Wi-Fi " + target + "（" + wifi.Interface + "）");
+            Run("netsh", "wlan connect" + name + " ssid=\"" + target + "\"" + adapter, 5000, out code);
+            return code == 0;
+        }
+
+        public static string VisiblePreferred(string prefix, string exclude = "")
+        {
+            var choices = ListWifi(null);
+            var matches = choices.Where(wifi => (wifi.Open || wifi.Saved) &&
+                !wifi.Ssid.Equals(exclude, StringComparison.OrdinalIgnoreCase) && CampusWifi.Matches(wifi.Ssid, prefix)).ToList();
+            var preferred = CampusWifi.Preferred.Select(ssid => matches.FirstOrDefault(wifi =>
+                wifi.Ssid.Equals(ssid, StringComparison.OrdinalIgnoreCase))).FirstOrDefault(wifi => wifi != null);
+            var choice = preferred ?? matches.FirstOrDefault();
+            return choice == null ? "" : choice.Ssid;
+        }
+
+        public static WifiChoice[] ListWifi(CampusWifi current)
+        {
+            string adapter = current == null || current.Interface.Length == 0 ? "" : " interface=\"" + current.Interface + "\"";
+            string output = Run("netsh", "wlan show networks" + adapter, 4000);
+            string profileOutput = Run("netsh", "wlan show profiles" + adapter, 3500);
+            var profiles = new HashSet<string>(Regex.Matches(profileOutput, @"(?m)^[ \t]*[^:\r\n]+[ \t]+:[ \t]*([^\r\n]+)")
+                .Cast<Match>().Select(match => match.Groups[1].Value.Trim()), StringComparer.OrdinalIgnoreCase);
+            var result = new List<WifiChoice>();
+            foreach (Match item in Regex.Matches(output,
+                @"(?im)^[ \t]*SSID[ \t]+\d+[ \t]*:[ \t]*([^\r\n]+)(?<details>[\s\S]*?)(?=^[ \t]*SSID[ \t]+\d+[ \t]*:|\z)"))
+            {
+                string ssid = item.Groups[1].Value.Trim();
+                if (!CampusWifi.IsSsid(ssid) || result.Any(network => network.Ssid.Equals(ssid, StringComparison.OrdinalIgnoreCase))) continue;
+                bool open = Regex.IsMatch(item.Groups["details"].Value,
+                    @"(?im)^[ \t]*(?:Authentication|身份验证|身份驗證|验证)[ \t]*:[ \t]*(?:Open|开放|開放|开放式|開放式)[ \t]*\r?$");
+                result.Add(new WifiChoice { Ssid = ssid, Open = open || CampusWifi.Preferred.Contains(ssid),
+                    Saved = profiles.Contains(ssid), Connected = current != null && ssid == current.Ssid });
+            }
+            if (current != null && CampusWifi.IsSsid(current.Ssid) && !result.Any(wifi => wifi.Connected))
+                result.Add(new WifiChoice { Ssid = current.Ssid, Connected = true, Saved = profiles.Contains(current.Ssid) });
+            return result.OrderByDescending(wifi => wifi.Connected)
+                .ThenByDescending(wifi => CampusWifi.Matches(wifi.Ssid, CampusWifi.DefaultPrefix))
+                .ThenBy(wifi => wifi.Ssid, StringComparer.OrdinalIgnoreCase).ToArray();
+        }
+
+        public static void Bind(HttpWebRequest request, IPAddress address)
+        {
+            request.Proxy = null;
+            request.CachePolicy = new System.Net.Cache.RequestCachePolicy(System.Net.Cache.RequestCacheLevel.NoCacheNoStore);
+            request.KeepAlive = false;
+            request.ConnectionGroupName = address.ToString();
+            request.ServicePoint.BindIPEndPointDelegate = delegate(ServicePoint service, IPEndPoint remote, int attempt)
+            {
+                if (attempt > 0) throw new SocketException((int)SocketError.AddressNotAvailable);
+                return new IPEndPoint(address, 0);
+            };
+        }
+
+        public static bool Probe(IPAddress address)
+        {
+            if (address == null) return false;
+            try
+            {
+                var request = (HttpWebRequest)WebRequest.Create(ConnectivityProbe);
+                Bind(request, address);
+                request.AllowAutoRedirect = false;
+                request.Timeout = 1500;
+                request.ReadWriteTimeout = 1500;
+                using (var response = (HttpWebResponse)request.GetResponse())
+                    return response.StatusCode == HttpStatusCode.NoContent;
+            }
+            catch (WebException ex)
+            {
+                if (ex.Response != null) ex.Response.Close();
+                return false;
+            }
+            catch (SocketException) { return false; }
+        }
+
+        public static bool RenewDhcp(CampusWifi wifi)
+        {
+            if (wifi.Interface.Length == 0) return false;
+            int code;
+            Run("ipconfig", "/renew \"" + wifi.Interface + "\"", 12000, out code);
+            return code == 0;
+        }
+
+        private static string Run(string file, string args, int timeout)
+        {
+            int code;
+            return Run(file, args, timeout, out code);
+        }
+
+        private static string Run(string file, string args, int timeout, out int code)
+        {
+            code = -1;
+            try
+            {
+                var settings = new ProcessStartInfo(file, args);
+                settings.UseShellExecute = false;
+                settings.CreateNoWindow = true;
+                settings.RedirectStandardOutput = true;
+                settings.StandardOutputEncoding = Encoding.GetEncoding(
+                    System.Globalization.CultureInfo.CurrentCulture.TextInfo.OEMCodePage);
+                using (Process process = Process.Start(settings))
+                {
+                    var output = process.StandardOutput.ReadToEndAsync();
+                    if (!process.WaitForExit(timeout))
+                    {
+                        process.Kill();
+                        return "";
+                    }
+                    code = process.ExitCode;
+                    return output.GetAwaiter().GetResult();
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.Warn(file + "：" + ex.GetType().Name);
+                return "";
+            }
+        }
+    }
+}

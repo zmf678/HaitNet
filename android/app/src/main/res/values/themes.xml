@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="AppTheme" parent="Theme.Material3.Light.NoActionBar">
+        <item name="colorPrimary">#067563</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorPrimaryContainer">#DAF3E9</item>
+        <item name="colorOnPrimaryContainer">#123E34</item>
+        <item name="colorSecondary">#4C7067</item>
+        <item name="colorSecondaryContainer">#EAF5F1</item>
+        <item name="colorOnSecondaryContainer">#153F35</item>
+        <item name="colorSurface">#FFFFFF</item>
+        <item name="colorOnSurface">#142D2B</item>
+        <item name="colorOnSurfaceVariant">#516D68</item>
+        <item name="colorOutline">#749188</item>
+        <item name="colorOutlineVariant">#DCE8E4</item>
+        <item name="android:statusBarColor">#F2F6F5</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:navigationBarColor">#F2F6F5</item>
+        <item name="android:windowBackground">#F2F6F5</item>
+    </style>
+    <style name="HaitNet.Card" parent="Widget.Material3.CardView.Outlined">
+        <item name="cardBackgroundColor">#FFFFFF</item>
+        <item name="cardCornerRadius">21dp</item>
+        <item name="cardElevation">0dp</item>
+        <item name="strokeColor">#DCE8E4</item>
+        <item name="strokeWidth">1dp</item>
+    </style>
+    <style name="HaitNet.Input" parent="Widget.Material3.TextInputLayout.OutlinedBox">
+        <item name="boxCornerRadiusBottomEnd">12dp</item>
+        <item name="boxCornerRadiusBottomStart">12dp</item>
+        <item name="boxCornerRadiusTopEnd">12dp</item>
+        <item name="boxCornerRadiusTopStart">12dp</item>
+    </style>
+    <style name="HaitNet.Dropdown" parent="Widget.Material3.TextInputLayout.OutlinedBox.ExposedDropdownMenu">
+        <item name="boxCornerRadiusBottomEnd">12dp</item>
+        <item name="boxCornerRadiusBottomStart">12dp</item>
+        <item name="boxCornerRadiusTopEnd">12dp</item>
+        <item name="boxCornerRadiusTopStart">12dp</item>
+    </style>
+    <style name="HaitNet.Segment" parent="Widget.Material3.Button.OutlinedButton">
+        <item name="android:textSize">12sp</item>
+        <item name="android:insetLeft">0dp</item>
+        <item name="android:insetRight">0dp</item>
+        <item name="android:paddingStart">4dp</item>
+        <item name="android:paddingEnd">4dp</item>
+        <item name="cornerRadius">10dp</item>
+    </style>
+</resources>
