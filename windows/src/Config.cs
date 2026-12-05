@@ -21,7 +21,6 @@ namespace HaitNet
         public int Selected = -1;
         public Account Active { get { return Selected >= 0 && Selected < Accounts.Count ? Accounts[Selected] : null; } }
         public string SsidPrefix = CampusWifi.DefaultPrefix;
-        public string Target = "";
         public readonly List<string> Prefixes = new List<string>();
         public bool AutoLogin = true;
         public bool AutoStart;
@@ -37,6 +36,7 @@ namespace HaitNet
             Config c = new Config();
             Account legacy = new Account { Operator = 1 };
             bool hasAccounts = false;
+            string legacyTarget = "";
             try
             {
                 if (!File.Exists(FilePath)) return c;
@@ -57,7 +57,7 @@ namespace HaitNet
                             c._accountsUnreadable = false;
                             break;
                         case "selected": c.Selected = ParseInt(val, -1); break;
-                        case "target": c.Target = val; break;
+                        case "target": legacyTarget = val; break;
                         case "wifi_prefixes":
                             c.Prefixes.AddRange(new JavaScriptSerializer().Deserialize<List<string>>(val));
                             break;
@@ -79,13 +79,12 @@ namespace HaitNet
                 Logger.Warn("读取配置失败：" + ex.GetType().Name);
             }
             if (c.Active == null && c.Accounts.Count > 0) c.Selected = 0;
-            if (c.Prefixes.Count == 0 && Array.IndexOf(CampusWifi.Preferred, c.Target) >= 0)
+            if (c.Prefixes.Count == 0 && Array.IndexOf(CampusWifi.Preferred, legacyTarget) >= 0)
             {
                 c.AddPrefix(c.SsidPrefix);
-                c.SsidPrefix = c.Target;
+                c.SsidPrefix = legacyTarget;
             }
             c.AddPrefix(c.SsidPrefix);
-            c.Target = CampusWifi.ExplicitTarget(c.SsidPrefix);
             return c;
         }
 
@@ -96,7 +95,7 @@ namespace HaitNet
             string contents = "# 河南工学院校园网助手配置\n" +
                 "accounts=" + Protect(new JavaScriptSerializer().Serialize(Accounts)) + "\n" +
                 "selected=" + Selected + "\n" +
-                "target=" + Target + "\n" +
+                "target=" + CampusWifi.ExplicitTarget(SsidPrefix) + "\n" +
                 "ssid=" + SsidPrefix + "\n" +
                 "wifi_prefixes=" + new JavaScriptSerializer().Serialize(Prefixes) + "\n" +
                 "autologin=" + (AutoLogin ? "1" : "0") + "\n" +

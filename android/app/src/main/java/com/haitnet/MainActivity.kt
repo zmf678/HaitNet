@@ -62,6 +62,7 @@ class MainActivity : AppCompatActivity() {
     private var panelPending = false
     private var addPending = false
     private var joinOnly = false
+    private var addTarget = ""
     private var probing = false
     private var lastProbedLink: CampusWifi.Link? = null
     private var nextProbe = 0L
@@ -79,19 +80,21 @@ class MainActivity : AppCompatActivity() {
 
     private val addNetworks = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         addPending = false
+        val target = addTarget
+        addTarget = ""
         if (joinOnly) {
             joinOnly = false
             if (result.resultCode != Activity.RESULT_OK) openWifiSettings()
             return@registerForActivityResult
         }
         if (result.resultCode == Activity.RESULT_OK) {
-            startManual()
+            startManual(target)
             handler.postDelayed({
-                if (NetService.manualPending && wifi.current(prefs.ssidPrefix, prefs.target) == null && !isFinishing)
+                if (NetService.manualPending && wifi.current(prefs.ssidPrefix, target) == null && !isFinishing)
                     openWifiSettings()
             }, 4500)
         } else {
-            startManual()
+            startManual(target)
             openWifiSettings()
         }
     }
@@ -113,6 +116,10 @@ class MainActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT >= 27)
             androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightNavigationBars = true
         prefs = Prefs(this)
+        panelPending = savedInstanceState?.getBoolean("panelPending") == true
+        addPending = savedInstanceState?.getBoolean("addPending") == true
+        joinOnly = savedInstanceState?.getBoolean("joinOnly") == true
+        addTarget = savedInstanceState?.getString("addTarget").orEmpty()
         setContentView(R.layout.activity_main)
         wifi = CampusWifi(this) { handler.post { refreshStatus() } }
         bindViews()
@@ -144,6 +151,14 @@ class MainActivity : AppCompatActivity() {
         if (prefs.serviceEnabled && prefs.autoLogin && hasLocation() && !NetService.manualPending) {
             startGuard(NetService.RESUME)
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("panelPending", panelPending)
+        outState.putBoolean("addPending", addPending)
+        outState.putBoolean("joinOnly", joinOnly)
+        outState.putString("addTarget", addTarget)
     }
 
     override fun onDestroy() {
@@ -354,26 +369,29 @@ class MainActivity : AppCompatActivity() {
 
     private fun connect() {
         if (NetService.manualPending || panelPending || addPending) return
-        val target = prefs.target
-        if (wifi.current(prefs.ssidPrefix, target) != null || wifi.joinLegacy(target, prefs.ssidPrefix)) {
+        val prefix = prefs.ssidPrefix
+        if (wifi.current(prefix) != null) {
             startManual()
             return
         }
-        val nearby = wifi.choices().filter { it.open && CampusWifi.matches(it.ssid, prefs.ssidPrefix) }
-        val names = when {
-            target.isNotEmpty() -> listOf(target)
-            nearby.isNotEmpty() -> nearby.map { it.ssid }.take(4)
-            prefs.ssidPrefix.equals(CampusWifi.DEFAULT_PREFIX, true) -> CampusWifi.PREFERRED
-            else -> emptyList()
+        val scanned = wifi.choices()
+        val nearby = scanned.filter { it.open && CampusWifi.matchPriority(it.ssid, prefix) > 0 }
+            .sortedWith(compareByDescending<CampusWifi.Choice> { CampusWifi.matchPriority(it.ssid, prefix) }
+                .thenByDescending { it.signal })
+            .map { it.ssid }
+        if (nearby.any(wifi::joinLegacy)) {
+            startManual()
+            return
         }
+        val names = if (scanned.isEmpty()) CampusWifi.PREFERRED else nearby.take(4)
         if (names.isNotEmpty() && offerOpenWifi(names, false)) return
         startManual()
         openWifiSettings()
     }
 
-    private fun startManual() {
-        AppLog.info("正在连接 " + prefs.target.ifEmpty { "校园网 Wi-Fi" })
-        startGuard(NetService.CONNECT)
+    private fun startManual(target: String = "") {
+        AppLog.info("正在连接 " + target.ifEmpty { "校园网 Wi-Fi" })
+        startGuard(NetService.CONNECT, target)
     }
 
     private fun findWifi() {
@@ -408,9 +426,10 @@ class MainActivity : AppCompatActivity() {
         finishWifiScan()
         if (isFinishing || isDestroyed || isChangingConfigurations) return
         val current = wifi.links().map { it.ssid }.toSet()
+        val prefix = prefs.ssidPrefix
         val choices = wifi.choices().sortedWith(
             compareByDescending<CampusWifi.Choice> { it.ssid in current }
-                .thenByDescending { CampusWifi.matches(it.ssid, CampusWifi.DEFAULT_PREFIX) }
+                .thenByDescending { CampusWifi.matchPriority(it.ssid, prefix) }
                 .thenByDescending { it.signal })
         val dialog = MaterialAlertDialogBuilder(this).setTitle("附近的 Wi-Fi")
             .setNegativeButton("关闭", null)
@@ -425,8 +444,7 @@ class MainActivity : AppCompatActivity() {
         }.toTypedArray()) { _, index ->
             val choice = choices[index]
             if (choice.ssid !in current) {
-                val campus = CampusWifi.matches(choice.ssid, CampusWifi.DEFAULT_PREFIX) ||
-                    CampusWifi.matches(choice.ssid, prefs.ssidPrefix)
+                val campus = CampusWifi.matchPriority(choice.ssid, prefs.ssidPrefix) > 0
                 if (campus && choice.open) {
                     try {
                         prefs.selectPrefix(choice.ssid)
@@ -436,10 +454,10 @@ class MainActivity : AppCompatActivity() {
                 }
                 val hasAccount = accounts.active?.password?.isNotBlank() == true
                 val onlyJoin = !campus || !hasAccount
-                if (choice.open && wifi.joinLegacy(choice.ssid, choice.ssid)) {
-                    if (!onlyJoin) startManual()
-                } else if (!choice.open || !offerOpenWifi(listOf(choice.ssid), onlyJoin)) {
-                    if (!onlyJoin) startManual()
+                if (choice.open && wifi.joinLegacy(choice.ssid)) {
+                    if (!onlyJoin) startManual(choice.ssid)
+                } else if (!choice.open || !offerOpenWifi(listOf(choice.ssid), onlyJoin, choice.ssid)) {
+                    if (!onlyJoin) startManual(choice.ssid)
                     openWifiSettings()
                 }
             }
@@ -447,18 +465,20 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    private fun offerOpenWifi(names: List<String>, onlyJoin: Boolean): Boolean {
+    private fun offerOpenWifi(names: List<String>, onlyJoin: Boolean, target: String = ""): Boolean {
         if (Build.VERSION.SDK_INT < 30) return false
         return try {
             val networks = ArrayList(names.map { WifiNetworkSuggestion.Builder().setSsid(it).build() })
             val intent = Intent(Settings.ACTION_WIFI_ADD_NETWORKS)
                 .putParcelableArrayListExtra(Settings.EXTRA_WIFI_NETWORK_LIST, networks)
             joinOnly = onlyJoin
+            addTarget = target
             addNetworks.launch(intent)
             addPending = true
             true
         } catch (_: RuntimeException) {
             joinOnly = false
+            addTarget = ""
             false
         }
     }
@@ -475,9 +495,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun startGuard(action: String) {
+    private fun startGuard(action: String, target: String = "") {
         try {
-            startForegroundService(Intent(this, NetService::class.java).setAction(action))
+            val intent = Intent(this, NetService::class.java).setAction(action)
+            if (target.isNotEmpty()) intent.putExtra(NetService.REQUESTED_SSID, target)
+            startForegroundService(intent)
         } catch (e: RuntimeException) {
             AppLog.error("无法启动校园网连接：" + e.javaClass.simpleName)
             toast("无法启动校园网连接")
@@ -520,7 +542,7 @@ class MainActivity : AppCompatActivity() {
     private fun refreshStatus() {
         if (isDestroyed) return
         val links = wifi.links()
-        val campus = links.firstOrNull { CampusWifi.matches(it.ssid, prefs.ssidPrefix) }
+        val campus = CampusWifi.selectLink(links, prefs.ssidPrefix)
         val link = campus ?: links.firstOrNull()
         val serviceState = NetService.state
         val manual = NetService.manualPending

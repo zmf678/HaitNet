@@ -15,20 +15,29 @@ namespace HaitNet
     {
         public const string DefaultPrefix = "HAIT-Student";
         public static readonly string[] Preferred = { "HAIT-Student-5G-13", "HAIT-Student" };
+        private static readonly Regex StudentSsid = new Regex(@"\AHAIT-Student(?:-(?:5G-)?[0-9]+)?\z",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         public string Ssid = "";
         public string Interface = "";
         public string Gateway = "";
         public IPAddress Address;
 
-        public bool Matches(string prefix) { return Matches(Ssid, prefix); }
-
-        public static bool Matches(string ssid, string prefix)
+        public bool IsCampus(string prefix, string target = "")
         {
-            if (ssid.Length == 0) return false;
-            if (string.IsNullOrEmpty(prefix) || prefix.Equals(DefaultPrefix, StringComparison.OrdinalIgnoreCase))
-                return Regex.IsMatch(ssid, @"^HAIT-Student(?:-(?:5G-)?[0-9]+)?$", RegexOptions.IgnoreCase);
-            return ssid.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+            return MatchPriority(Ssid, prefix) > 0 &&
+                (target.Length == 0 || Ssid.Equals(target, StringComparison.OrdinalIgnoreCase));
+        }
+
+        public static int MatchPriority(string ssid, string prefix)
+        {
+            if (string.IsNullOrEmpty(ssid)) return 0;
+            bool student = StudentSsid.IsMatch(ssid);
+            if (string.IsNullOrWhiteSpace(prefix)) return student ? 1 : 0;
+            bool preferred = DefaultPrefix.Equals(prefix, StringComparison.OrdinalIgnoreCase) ? student :
+                StudentSsid.IsMatch(prefix) ? ssid.Equals(prefix, StringComparison.OrdinalIgnoreCase) :
+                ssid.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+            return preferred ? 2 : student ? 1 : 0;
         }
 
         public static string ExplicitTarget(string prefix)
@@ -59,9 +68,9 @@ namespace HaitNet
     {
         private const string ConnectivityProbe = "http://connect.rom.miui.com/generate_204";
 
-        public static CampusWifi ReadWifi(string prefix)
+        public static CampusWifi ReadWifi(string prefix, string target = "")
         {
-            CampusWifi result = new CampusWifi();
+            var links = new List<CampusWifi>();
             string output = Run("netsh", "wlan show interfaces", 3000);
             NetworkInterface[] adapters = NetworkInterface.GetAllNetworkInterfaces();
             foreach (Match entry in Regex.Matches(output, @"(?im)^[ \t]*GUID[ \t]*:[ \t]*([0-9a-f-]+)[^\r\n]*(?<details>[\s\S]*?)(?=^[ \t]*GUID[ \t]*:|\z)"))
@@ -85,10 +94,13 @@ namespace HaitNet
                         !a.Address.ToString().StartsWith("169.254.") && !IPAddress.IsLoopback(a.Address));
                     if (address != null) wifi.Address = address.Address;
                 }
-                if (wifi.Matches(prefix)) return wifi;
-                if (result.Interface.Length == 0 || wifi.Ssid.Length > 0) result = wifi;
+                links.Add(wifi);
             }
-            return result;
+            return links.OrderByDescending(wifi => wifi.IsCampus(prefix, target))
+                .ThenByDescending(wifi => wifi.Ssid.Length > 0)
+                .ThenByDescending(wifi => wifi.Address != null)
+                .ThenByDescending(wifi => CampusWifi.MatchPriority(wifi.Ssid, prefix))
+                .FirstOrDefault() ?? new CampusWifi();
         }
 
         public static bool Join(string target, CampusWifi wifi, Action<string> log, bool createOpenProfile = true)
@@ -121,15 +133,15 @@ namespace HaitNet
             return code == 0;
         }
 
-        public static string VisiblePreferred(string prefix, string exclude = "")
+        public static WifiChoice SelectJoinCandidate(IEnumerable<WifiChoice> choices, string prefix, ISet<string> attempted)
         {
-            var choices = ListWifi(null);
-            var matches = choices.Where(wifi => (wifi.Open || wifi.Saved) &&
-                !wifi.Ssid.Equals(exclude, StringComparison.OrdinalIgnoreCase) && CampusWifi.Matches(wifi.Ssid, prefix)).ToList();
-            var preferred = CampusWifi.Preferred.Select(ssid => matches.FirstOrDefault(wifi =>
-                wifi.Ssid.Equals(ssid, StringComparison.OrdinalIgnoreCase))).FirstOrDefault(wifi => wifi != null);
-            var choice = preferred ?? matches.FirstOrDefault();
-            return choice == null ? "" : choice.Ssid;
+            bool useDefault = CampusWifi.DefaultPrefix.Equals(prefix, StringComparison.OrdinalIgnoreCase);
+            return choices.Where(wifi => (wifi.Open || wifi.Saved) && !attempted.Contains(wifi.Ssid) &&
+                    CampusWifi.MatchPriority(wifi.Ssid, prefix) > 0)
+                .OrderByDescending(wifi => !useDefault && wifi.Ssid.Equals(prefix, StringComparison.OrdinalIgnoreCase))
+                .ThenByDescending(wifi => CampusWifi.MatchPriority(wifi.Ssid, prefix))
+                .ThenByDescending(wifi => wifi.Ssid.Equals(CampusWifi.Preferred[0], StringComparison.OrdinalIgnoreCase))
+                .FirstOrDefault();
         }
 
         public static WifiChoice[] ListWifi(CampusWifi current)
@@ -147,13 +159,13 @@ namespace HaitNet
                 if (!CampusWifi.IsSsid(ssid) || result.Any(network => network.Ssid.Equals(ssid, StringComparison.OrdinalIgnoreCase))) continue;
                 bool open = Regex.IsMatch(item.Groups["details"].Value,
                     @"(?im)^[ \t]*(?:Authentication|身份验证|身份驗證|验证)[ \t]*:[ \t]*(?:Open|开放|開放|开放式|開放式)[ \t]*\r?$");
-                result.Add(new WifiChoice { Ssid = ssid, Open = open || CampusWifi.Preferred.Contains(ssid),
+                result.Add(new WifiChoice { Ssid = ssid, Open = open,
                     Saved = profiles.Contains(ssid), Connected = current != null && ssid == current.Ssid });
             }
             if (current != null && CampusWifi.IsSsid(current.Ssid) && !result.Any(wifi => wifi.Connected))
                 result.Add(new WifiChoice { Ssid = current.Ssid, Connected = true, Saved = profiles.Contains(current.Ssid) });
             return result.OrderByDescending(wifi => wifi.Connected)
-                .ThenByDescending(wifi => CampusWifi.Matches(wifi.Ssid, CampusWifi.DefaultPrefix))
+                .ThenByDescending(wifi => CampusWifi.MatchPriority(wifi.Ssid, CampusWifi.DefaultPrefix))
                 .ThenBy(wifi => wifi.Ssid, StringComparer.OrdinalIgnoreCase).ToArray();
         }
 

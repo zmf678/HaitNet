@@ -27,8 +27,6 @@ class Prefs(context: Context) {
             return sp.getString("target", "").orEmpty().takeIf { it in CampusWifi.PREFERRED } ?: current
         }
 
-    val target: String get() = CampusWifi.explicitTarget(ssidPrefix)
-
     fun prefixes(): List<String> {
         val saved = runCatching { JSONArray(sp.getString("prefixes", "[]")) }.getOrElse { JSONArray() }
         return (CampusWifi.PREFERRED + ssidPrefix + List(saved.length()) { saved.optString(it) })

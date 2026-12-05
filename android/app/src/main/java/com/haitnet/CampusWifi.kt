@@ -21,13 +21,25 @@ internal class CampusWifi(private val context: Context, private val onChange: ()
         val PREFERRED = listOf("HAIT-Student-5G-13", "HAIT-Student")
         private val student = Regex("^HAIT-Student(?:-(?:5G-)?[0-9]+)?$", RegexOption.IGNORE_CASE)
 
-        fun matches(ssid: String, prefix: String) = ssid.isNotEmpty() &&
-            if (prefix.isBlank() || prefix.equals(DEFAULT_PREFIX, true)) student.matches(ssid)
-            else ssid.startsWith(prefix, ignoreCase = true)
+        fun matchPriority(ssid: String, prefix: String): Int {
+            if (ssid.isEmpty()) return 0
+            val studentSsid = student.matches(ssid)
+            val preferred = when {
+                prefix.isBlank() -> false
+                prefix.equals(DEFAULT_PREFIX, true) -> studentSsid
+                student.matches(prefix) -> ssid.equals(prefix, true)
+                else -> ssid.startsWith(prefix, ignoreCase = true)
+            }
+            return when {
+                preferred -> 2
+                studentSsid -> 1
+                else -> 0
+            }
+        }
 
-        fun explicitTarget(prefix: String) = PREFERRED.firstOrNull {
-            it != DEFAULT_PREFIX && it.equals(prefix, true)
-        }.orEmpty()
+        fun selectLink(links: List<Link>, prefix: String, target: String = ""): Link? = links
+            .filter { matchPriority(it.ssid, prefix) > 0 && (target.isEmpty() || it.ssid.equals(target, true)) }
+            .maxWithOrNull(compareBy<Link> { it.ipv4.isNotEmpty() }.thenBy { matchPriority(it.ssid, prefix) })
     }
 
     data class Link(val network: Network, val ssid: String, val ipv4: String)
@@ -98,9 +110,7 @@ internal class CampusWifi(private val context: Context, private val onChange: ()
         }
     }
 
-    fun current(prefix: String, target: String = ""): Link? = links().firstOrNull { link ->
-        matches(link.ssid, prefix) && (target.isEmpty() || link.ssid.equals(target, true))
-    }
+    fun current(prefix: String, target: String = ""): Link? = selectLink(links(), prefix, target)
 
     private fun ssid(info: WifiInfo?) = info?.ssid.orEmpty().trim('"').takeUnless {
         it.equals("<unknown ssid>", true)
@@ -121,16 +131,10 @@ internal class CampusWifi(private val context: Context, private val onChange: ()
     } catch (_: SecurityException) { emptyList() }
 
     @Suppress("DEPRECATION")
-    fun joinLegacy(target: String, prefix: String): Boolean {
+    fun joinLegacy(chosen: String): Boolean {
         if (Build.VERSION.SDK_INT >= 29 || !wifi.isWifiEnabled ||
             context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return false
         return try {
-            val visible = choices().filter { it.open && matches(it.ssid, prefix) }
-            val chosen = target.ifEmpty {
-                PREFERRED.firstOrNull { ssid -> visible.any { it.ssid == ssid } }
-                    ?: visible.firstOrNull()?.ssid.orEmpty()
-            }
-            if (chosen.isEmpty()) return false
             val quoted = "\"$chosen\""
             val saved = wifi.configuredNetworks.firstOrNull { it.SSID == quoted }?.networkId
             val id = saved ?: wifi.addNetwork(WifiConfiguration().apply {

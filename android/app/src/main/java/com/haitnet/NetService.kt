@@ -26,6 +26,7 @@ class NetService : Service() {
         const val CONNECT = "com.haitnet.CONNECT"
         const val REFRESH = "com.haitnet.REFRESH"
         const val RESUME = "com.haitnet.RESUME"
+        internal const val REQUESTED_SSID = "com.haitnet.REQUESTED_SSID"
         internal data class State(val message: String, val link: CampusWifi.Link?)
         @Volatile internal var state: State? = null
             private set
@@ -39,6 +40,7 @@ class NetService : Service() {
     private val ticker = Runnable { check() }
     private var checking = false
     private var manualUntil = 0L
+    private var requestedSsid = ""
     private var retryAfter = 0L
     private var blocked: Pair<CampusWifi.Link, Account>? = null
     private var lastState: State? = null
@@ -65,6 +67,7 @@ class NetService : Service() {
         wifi.start()
         if (action == CONNECT) {
             manualUntil = SystemClock.elapsedRealtime() + 110_000L
+            requestedSsid = intent.getStringExtra(REQUESTED_SSID).orEmpty()
             manualPending = true
             state = State("等待校园网 Wi-Fi", null)
         }
@@ -116,7 +119,8 @@ class NetService : Service() {
             return
         }
 
-        val link = wifi.current(prefs.ssidPrefix, if (manual) prefs.target else "")
+        val target = requestedSsid
+        val link = wifi.current(prefs.ssidPrefix, target)
         if (link == null || link.ipv4.isEmpty()) {
             blocked = null
             report(if (link == null) "等待校园网 Wi-Fi" else "等待校园网 IP", link)
@@ -155,7 +159,7 @@ class NetService : Service() {
             handler.post {
                 checking = false
                 if (!foreground) return@post
-                if (wifi.current(prefs.ssidPrefix, if (manualPending) prefs.target else "") != link ||
+                if (requestedSsid != target || wifi.current(prefs.ssidPrefix, requestedSsid) != link ||
                     runCatching { prefs.accounts().active }.getOrNull() != account || (!manual && manualPending)) {
                     schedule(0)
                     return@post
@@ -184,6 +188,7 @@ class NetService : Service() {
 
     private fun completeManual() {
         manualUntil = 0
+        requestedSsid = ""
         manualPending = false
         if (prefs.serviceEnabled && prefs.autoLogin) schedule(60_000)
         else stopSelf()

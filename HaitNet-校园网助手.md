@@ -13,7 +13,7 @@
 | Windows | Windows 10/11、.NET Framework 4.8 | [HaitNet.exe](https://github.com/zmf678/HaitNet/releases/latest/download/HaitNet.exe) |
 | Android | Android 8.0 及以上 | [HaitNet-Android.apk](https://github.com/zmf678/HaitNet/releases/latest/download/HaitNet-Android.apk) |
 
-首选网络为 `HAIT-Student-5G-13` 和 `HAIT-Student`。自动模式可继续使用已连接的学生 Wi-Fi，包括学校其他编号的宿舍信号。
+应用会识别当前连接的 `HAIT-Student`、`HAIT-Student-编号` 和 `HAIT-Student-5G-编号`。例如保存了 `HAIT-Student-5G-13`，换到 `HAIT-Student-5G-8` 后，仍可用「一键连接」或自动登录完成认证。状态区会显示实际连接的 Wi-Fi，已保存的前缀可作为查找附近网络时的偏好。
 
 ## 一键连接与账号管理
 
@@ -26,7 +26,7 @@
 
 ### 开机和退出
 
-- Windows 可勾选「开机启动」与「自动登录」，再点击「保存设置」。关闭窗口会结束 HaitNet 进程。
+- Windows 可勾选「开机启动」与「自动登录」，再点击「保存设置」。下次登录 Windows 时，HaitNet 会最小化启动。若 Wi-Fi 尚未连接，会尝试加入附近可用的学生 Wi-Fi，并在 IPv4 和认证服务器就绪后用已保存的账号认证。电脑已有其他 Wi-Fi 连接时会等候校园网。关闭窗口会结束 HaitNet 进程。
 - Android 可点「保存并启动」开启本次运行的自动登录。「退出」、返回退出或从最近任务划掉应用时，连接服务和通知会结束。
 - 退出应用后，设备仍保留已建立的 Wi-Fi 连接。
 
