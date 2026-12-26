@@ -1,7 +1,9 @@
-# 编译 Windows 桌面版（单文件 exe，依赖系统自带 .NET Framework 4.8）
+﻿# 编译 Windows 桌面版（单文件 exe，依赖系统自带 .NET Framework 4.8）
 $ErrorActionPreference = "Stop"
 
-$csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+$framework = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319"
+$metadata = Join-Path $env:WINDIR "System32\WinMetadata"
+$csc = Join-Path $framework "csc.exe"
 if (-not (Test-Path $csc)) { throw "找不到 csc.exe，请确认系统已安装 .NET Framework 4.8" }
 
 $root = $PSScriptRoot
@@ -15,6 +17,10 @@ if ($files.Count -eq 0) { throw "src 目录下没有 .cs 文件" }
 $refs = @(
     "/r:System.dll",
     "/r:System.Core.dll",
+    "/r:$framework\System.Runtime.dll",
+    "/r:$framework\System.Runtime.WindowsRuntime.dll",
+    "/r:$metadata\Windows.Foundation.winmd",
+    "/r:$metadata\Windows.Networking.winmd",
     "/r:System.Drawing.dll",
     "/r:System.Windows.Forms.dll",
     "/r:System.Security.dll",

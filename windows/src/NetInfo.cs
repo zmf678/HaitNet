@@ -8,6 +8,7 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.RegularExpressions;
+using Connectivity = Windows.Networking.Connectivity;
 
 namespace HaitNet
 {
@@ -70,37 +71,85 @@ namespace HaitNet
 
         public static CampusWifi ReadWifi(string prefix, string target = "")
         {
-            var links = new List<CampusWifi>();
-            string output = Run("netsh", "wlan show interfaces", 3000);
-            NetworkInterface[] adapters = NetworkInterface.GetAllNetworkInterfaces();
-            foreach (Match entry in Regex.Matches(output, @"(?im)^[ \t]*GUID[ \t]*:[ \t]*([0-9a-f-]+)[^\r\n]*(?<details>[\s\S]*?)(?=^[ \t]*GUID[ \t]*:|\z)"))
+            var adapters = new Dictionary<Guid, NetworkInterface>();
+            foreach (NetworkInterface nic in NetworkInterface.GetAllNetworkInterfaces())
             {
                 Guid id;
-                if (!Guid.TryParse(entry.Groups[1].Value, out id)) continue;
-                NetworkInterface adapter = adapters.FirstOrDefault(nic =>
-                    nic.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 &&
-                    nic.Id.Trim('{', '}').Equals(id.ToString(), StringComparison.OrdinalIgnoreCase));
-                if (adapter == null) continue;
-                Match ssid = Regex.Match(entry.Groups["details"].Value, @"(?m)^[ \t]*SSID[ \t]*:[ \t]*([^\r\n]+)");
-                CampusWifi wifi = new CampusWifi { Interface = adapter.Name, Ssid = ssid.Groups[1].Value.Trim() };
-                if (adapter.OperationalStatus == OperationalStatus.Up && wifi.Ssid.Length > 0)
-                {
-                    IPInterfaceProperties props = adapter.GetIPProperties();
-                    var gateway = props.GatewayAddresses.FirstOrDefault(g => g.Address.AddressFamily == AddressFamily.InterNetwork
-                        && !g.Address.Equals(IPAddress.Any));
-                    if (gateway != null) wifi.Gateway = gateway.Address.ToString();
-                    var address = props.UnicastAddresses.FirstOrDefault(a => a.Address.AddressFamily == AddressFamily.InterNetwork &&
-                        a.DuplicateAddressDetectionState == DuplicateAddressDetectionState.Preferred &&
-                        !a.Address.ToString().StartsWith("169.254.") && !IPAddress.IsLoopback(a.Address));
-                    if (address != null) wifi.Address = address.Address;
-                }
-                links.Add(wifi);
+                if (nic.NetworkInterfaceType == NetworkInterfaceType.Wireless80211 && Guid.TryParse(nic.Id, out id))
+                    adapters[id] = nic;
             }
+            if (adapters.Count == 0) return new CampusWifi();
+
+            var links = new List<CampusWifi>();
+            try
+            {
+                ReadConnectedProfiles(adapters, links);
+            }
+            catch (Exception ex)
+            {
+                // Windows 登录时网络服务可能仍在启动。保留原有查询作为后备。
+                if (!(ex is System.Runtime.InteropServices.COMException || ex is UnauthorizedAccessException ||
+                      ex is InvalidOperationException || ex is TypeLoadException)) throw;
+            }
+            if (links.Count == 0) ReadShellInterfaces(adapters, links);
+
             return links.OrderByDescending(wifi => wifi.IsCampus(prefix, target))
                 .ThenByDescending(wifi => wifi.Ssid.Length > 0)
                 .ThenByDescending(wifi => wifi.Address != null)
                 .ThenByDescending(wifi => CampusWifi.MatchPriority(wifi.Ssid, prefix))
                 .FirstOrDefault() ?? new CampusWifi();
+        }
+
+        // 只读已连接的 SSID，不需要扫描附近的 BSSID，也不要求这张网卡已能访问互联网。
+        private static void ReadConnectedProfiles(Dictionary<Guid, NetworkInterface> adapters, List<CampusWifi> links)
+        {
+            foreach (var profile in Connectivity.NetworkInformation.GetConnectionProfiles())
+            {
+                // GetConnectionProfiles 也会枚举已保存但未连接的网络，不能按 ProfileName 认证。
+                if (!profile.IsWlanConnectionProfile ||
+                    profile.GetNetworkConnectivityLevel() == Connectivity.NetworkConnectivityLevel.None) continue;
+                var network = profile.NetworkAdapter;
+                NetworkInterface adapter;
+                if (network == null || !adapters.TryGetValue(network.NetworkAdapterId, out adapter) ||
+                    adapter.OperationalStatus != OperationalStatus.Up) continue;
+                var details = profile.WlanConnectionProfileDetails;
+                string ssid = details == null ? null : details.GetConnectedSsid();
+                if (!string.IsNullOrEmpty(ssid)) links.Add(ReadLink(adapter, ssid));
+            }
+        }
+
+        // 兼容旧系统，并为尚未关联 Wi-Fi 的网卡保留原有的选网功能。
+        private static void ReadShellInterfaces(Dictionary<Guid, NetworkInterface> adapters, List<CampusWifi> links)
+        {
+            int exitCode;
+            string output = Run("netsh", "wlan show interfaces", 3000, out exitCode);
+            if (exitCode != 0) return;
+            foreach (Match entry in Regex.Matches(output, @"(?im)^[ \t]*GUID[ \t]*:[ \t]*([0-9a-f-]+)[^\r\n]*(?<details>[\s\S]*?)(?=^[ \t]*GUID[ \t]*:|\z)"))
+            {
+                Guid id;
+                NetworkInterface adapter;
+                if (!Guid.TryParse(entry.Groups[1].Value, out id) || !adapters.TryGetValue(id, out adapter)) continue;
+                string ssid = Regex.Match(entry.Groups["details"].Value, @"(?m)^[ \t]*SSID[ \t]*:[ \t]*([^\r\n]+)")
+                    .Groups[1].Value.Trim();
+                if (ssid.Length > 0 && adapter.OperationalStatus == OperationalStatus.Up)
+                    links.Add(ReadLink(adapter, ssid));
+                else if (ssid.Length == 0 && adapter.OperationalStatus == OperationalStatus.Down)
+                    links.Add(new CampusWifi { Interface = adapter.Name });
+            }
+        }
+
+        private static CampusWifi ReadLink(NetworkInterface adapter, string ssid)
+        {
+            var wifi = new CampusWifi { Interface = adapter.Name, Ssid = ssid };
+            IPInterfaceProperties props = adapter.GetIPProperties();
+            var gateway = props.GatewayAddresses.FirstOrDefault(g => g.Address.AddressFamily == AddressFamily.InterNetwork
+                && !g.Address.Equals(IPAddress.Any));
+            if (gateway != null) wifi.Gateway = gateway.Address.ToString();
+            var address = props.UnicastAddresses.FirstOrDefault(a => a.Address.AddressFamily == AddressFamily.InterNetwork &&
+                a.DuplicateAddressDetectionState == DuplicateAddressDetectionState.Preferred &&
+                !a.Address.Equals(IPAddress.Any) && !a.Address.ToString().StartsWith("169.254.") && !IPAddress.IsLoopback(a.Address));
+            if (address != null) wifi.Address = address.Address;
+            return wifi;
         }
 
         public static bool Join(string target, CampusWifi wifi, Action<string> log, bool createOpenProfile = true)

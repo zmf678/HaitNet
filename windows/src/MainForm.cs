@@ -621,7 +621,9 @@ namespace HaitNet
                         {
                             attempted.Add(choice.Ssid);
                             NetInfo.Join(choice.Ssid, latest, Logger.Info, choice.Open);
+                            latest = NetInfo.ReadWifi(prefix);
                         }
+                        wifi = latest;
                     }
                     bool allowManualJoin = manual && !repair && requestedSsid.Length == 0;
                     WifiChoice[] manualChoices = null;
@@ -630,7 +632,6 @@ namespace HaitNet
                     string lastStage = "";
                     do
                     {
-                        wifi = NetInfo.ReadWifi(prefix, requestedSsid);
                         bool campus = wifi.IsCampus(prefix, requestedSsid);
                         if (!campus && allowManualJoin && wait.Elapsed.TotalSeconds >= nextJoin)
                         {
@@ -639,7 +640,7 @@ namespace HaitNet
                             if (choice == null || wifi.Interface.Length == 0)
                             {
                                 if (attempted.Count == 0)
-                                    Logger.Warn("未找到可连接的校园网，请检查 Wi-Fi、信号和定位权限");
+                                    Logger.Warn("请在 Windows 中连接校园 Wi-Fi。识别已连接的网络无需定位权限。");
                                 break;
                             }
                             attempted.Add(choice.Ssid);
@@ -685,6 +686,7 @@ namespace HaitNet
                         }
                         if (!manual || wait.Elapsed.TotalSeconds >= 110) break;
                         Thread.Sleep(1800);
+                        wifi = NetInfo.ReadWifi(prefix, requestedSsid);
                     } while (true);
 
                     if (diagnose || (manual && (result == null || result.Retryable)))
