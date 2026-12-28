@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Text;
@@ -8,13 +9,22 @@ using System.Web.Script.Serialization;
 
 namespace HaitNet
 {
+    // 只有尚未提交认证时才允许同一轮继续查找备用门户。
+    internal enum LoginState { WaitingForPortal, NetworkChanged, Unconfirmed, Rejected, Authenticated, Online }
+
     internal sealed class LoginResult
     {
-        public bool Ok;
-        public bool AlreadyOnline;
-        public bool Retryable;
-        public string Message = "";
-        public string Detail = "";
+        public readonly LoginState State;
+        public readonly string Message;
+        public bool AlreadyOnline { get { return State == LoginState.Online; } }
+        public bool Ok { get { return AlreadyOnline || State == LoginState.Authenticated; } }
+        public bool Retryable { get { return !Ok && State != LoginState.Rejected; } }
+
+        public LoginResult(LoginState state, string message)
+        {
+            State = state;
+            Message = message;
+        }
     }
 
     internal sealed class HttpPage
@@ -22,6 +32,7 @@ namespace HaitNet
         public int Status;
         public string Location = "";
         public string Body = "";
+        public string Error = "";
     }
 
     /// <summary>Dr.COM（城市热点）Portal 认证客户端，河南工学院适配。</summary>
@@ -42,8 +53,15 @@ namespace HaitNet
         public const string DefaultEntry = "http://1.1.1.1/";
         private readonly IPAddress _address;
         private readonly JavaScriptSerializer _json = new JavaScriptSerializer();
+        private readonly Func<bool> _sameConnection;
+        private readonly Action<string> _log;
 
-        public PortalClient(IPAddress address) { _address = address; }
+        public PortalClient(IPAddress address, Func<bool> sameConnection, Action<string> log)
+        {
+            _address = address;
+            _sameConnection = sameConnection;
+            _log = log;
+        }
 
         public static string DirectUrl(IPAddress address)
         {
@@ -52,42 +70,36 @@ namespace HaitNet
 
         // ---------------------------------------------------------------- 对外入口
 
-        public LoginResult Login(string username, string password, int op, Action<string> log)
+        public LoginResult Login(string username, string password, int op)
         {
             string ip = _address.ToString();
-            LoginResult quick = QuickLogin(DirectUrl(_address), username, password, op, log, true);
-            if (!quick.Retryable) return quick;
+            LoginResult quick = QuickLogin(DirectUrl(_address), username, password, op);
+            if (quick.State != LoginState.WaitingForPortal) return quick;
 
             List<Endpoint> endpoints = Discover(ip);
-            List<string> errors = new List<string>();
 
             foreach (Endpoint ep in endpoints)
             {
-                log("认证服务器：" + ep.BaseUrl + "（AC：" + ep.AcName + "）");
-
                 string pageUrl = ep.BaseUrl + "/portalReceiveAction.do?wlanuserip=" +
                                  Uri.EscapeDataString(ep.UserIp) + "&wlanacname=" + Uri.EscapeDataString(ep.AcName);
                 if (ep.BaseUrl == Primary)
                 {
                     if (pageUrl != DirectUrl(_address))
                     {
-                        quick = QuickLogin(pageUrl, username, password, op, log);
-                        if (!quick.Retryable) return quick;
+                        quick = QuickLogin(pageUrl, username, password, op);
+                        if (quick.State != LoginState.WaitingForPortal) return quick;
                     }
                     continue;
                 }
                 HttpPage page = Get(pageUrl, pageUrl);
-                if (page.Status != 200 || page.Body.Length == 0)
-                {
-                    errors.Add("打开登录页失败（" + ep.BaseUrl + "）");
-                    continue;
-                }
+                if (page.Status != 200 || page.Body.Length == 0 || page.Error.Length != 0) continue;
 
                 Dictionary<string, string> hidden = ParseInputs(page.Body);
                 string wlanuserip = Get(hidden, "wlanuserip", ep.UserIp);
+                if (wlanuserip != ip) continue;
                 string wlanacip = Get(hidden, "wlanacIp", "");
                 string wlanacname = Get(hidden, "wlanacname", ep.AcName);
-                log("登录页已加载（隐藏字段 " + hidden.Count + " 个）");
+                _log("登录页已加载（隐藏字段 " + hidden.Count + " 个）");
 
                 for (int strategy = 0; strategy < 4; strategy++)
                 {
@@ -95,47 +107,31 @@ namespace HaitNet
                         wlanuserip, wlanacname, wlanacip, username, password, op, strategy, hidden);
 
                     string label = StrategyName(strategy);
+                    if (!_sameConnection()) return NetworkChanged();
                     HttpPage resp = Post(ep.BaseUrl + "/portalAuthAction.do", form, pageUrl);
+                    if (resp.Status == 401) return Fail("旧版门户拒绝认证，请打开认证页");
+                    if (resp.Error.Length > 0 || resp.Status != 200 || string.IsNullOrWhiteSpace(resp.Body))
+                        return Unconfirmed();
                     string msg;
-                    bool ok = Interpret(resp, out msg);
-
-                    if (ok)
+                    switch (Interpret(resp, out msg))
                     {
-                        bool online = NetInfo.Probe(_address);
-                        LoginResult r = new LoginResult();
-                        r.Ok = true;
-                        r.Message = online ? "认证成功，网络已连通" : "认证请求已提交（网络稍后恢复）";
-                        r.Detail = msg;
-                        log(r.Message + " · " + label);
-                        return r;
+                        case LegacyReply.Success:
+                            return new LoginResult(LoginState.Authenticated, "校园网认证成功 · " + label);
+                        case LegacyReply.Rejected: return Fail("认证失败：" + msg);
+                        case LegacyReply.Unknown: return Unconfirmed();
                     }
-
-                    log("尝试 " + label + " 失败：" + msg);
-                    errors.Add(label + "：" + msg);
-
-                    if (resp.Status != 0 && (msg.Contains("密码") || msg.Contains("用户不存在")))
-                        return Fail("认证失败：" + msg);
-                    if (resp.Status == 0)
-                    {
-                        break; // 服务器都连不上，换下一个端点
-                    }
+                    if (strategy == 3) return Fail("请核对运营商或打开认证页");
+                    _log(label + "不适用，尝试下一种运营商参数");
                 }
             }
 
-            if (errors.Count == 0) return quick;
-            LoginResult fail = Fail("等待认证服务器（" + errors[errors.Count - 1] + "）");
-            fail.Retryable = true;
-            fail.Detail = string.Join("\n", errors.ToArray());
-            return fail;
+            return quick;
         }
 
-        private LoginResult QuickLogin(string pageUrl, string user, string password, int op, Action<string> log,
-            bool checkOnline = false)
+        private LoginResult QuickLogin(string pageUrl, string user, string password, int op)
         {
             string query = new Uri(pageUrl).Query.TrimStart('?');
             HttpPage init = Get(Primary + "/PortalJsonAction.do?" + query + "&viewStatus=1", pageUrl);
-            if (checkOnline && NetInfo.Probe(_address))
-                return new LoginResult { Ok = true, AlreadyOnline = true, Message = "当前已联网，无需认证" };
             var data = JsonObject(init);
             var form = Child(data, "portalForm");
             var server = Child(data, "serverForm");
@@ -152,7 +148,8 @@ namespace HaitNet
             if (!Regex.IsMatch(user, @"^[A-Za-z0-9._]+$"))
                 return Fail("学号或账号含有不支持的字符");
 
-            log("认证服务器已响应，正在验证所选账号");
+            if (!_sameConnection()) return NetworkChanged();
+            _log("认证服务器已响应，正在验证所选账号");
             string userid = user + (op == 0 ? "@gxylocal" : SuffixOf(op));
             var check = new Dictionary<string, object> {
                 { "userId", userid }, { "password", password }, { "requireSpecialChar", false },
@@ -175,26 +172,52 @@ namespace HaitNet
             var encoded = new List<string>();
             foreach (var pair in args)
                 encoded.Add(Uri.EscapeDataString(pair.Key) + "=" + Uri.EscapeDataString(pair.Value));
-            var auth = JsonObject(Get(Primary + "/quickauth.do?" + string.Join("&", encoded), pageUrl));
-            string code = Value(auth, "code");
+            if (!_sameConnection()) return NetworkChanged();
+            var response = Get(Primary + "/quickauth.do?" + string.Join("&", encoded), pageUrl);
+            if (response.Status == 401) return Fail("校园网拒绝认证，请打开认证页");
+            var auth = JsonObject(response);
+            if (auth == null)
+            {
+                if (response.Status == 200 && response.Body.Length < 256 &&
+                    response.Body.IndexOfAny(new[] { '<', '{', '[' }) < 0 && ExplicitRejection(response.Body))
+                    return Fail("校园网拒绝认证，请核对账号或打开认证页");
+                return Unconfirmed(response.Body.Length == 0 ? "未收到有效响应" : "无法解析响应");
+            }
+            string code = Value(auth, "code").Trim();
             if (code == "0")
-                return new LoginResult { Ok = true, Message = "校园网认证成功" };
-            if (code.Length == 0)
-                return Fail("认证结果未确认，请查看连接状态或打开认证页");
-            return Fail("校园网拒绝认证（代码 " + SafeCode(code) + "），请核对账号、密码和运营商");
+                return new LoginResult(LoginState.Authenticated, "校园网认证成功");
+            string reason = Value(auth, "msg") + Value(auth, "message") + Value(auth, "msga");
+            if (ExplicitRejection(reason)) return Fail("校园网拒绝认证，请核对账号或打开认证页");
+            if (TemporaryError(reason)) return Unconfirmed("服务暂不可用");
+            if (!Regex.IsMatch(code, @"\A-?[0-9]{1,8}\z")) return Unconfirmed("缺少有效结果码");
+            return Fail("校园网拒绝认证（代码 " + code + "），请核对账号、密码和运营商");
         }
 
-        private static string SafeCode(string code)
+        private static bool ExplicitRejection(string reason)
         {
-            return Regex.IsMatch(code, @"^-?[0-9]{1,8}$") ? code : "未知";
+            return Regex.IsMatch(reason, "密码错误|账号或密码|用户不存在|账号不存在|已欠费|已停用|锁定|验证码|修改密码|密码不正确|invalid credentials|incorrect password",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        }
+
+        private static bool TemporaryError(string reason)
+        {
+            return Regex.IsMatch(reason, "超时|服务器忙|系统繁忙|网络异常|稍后再试|会话失效|会话过期|timeout|timed out|server busy",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        }
+
+        private static LoginResult Unconfirmed(string reason = "旧版门户未返回有效结果")
+        {
+            return new LoginResult(LoginState.Unconfirmed, "认证结果未确认（" + reason + "）");
         }
 
         private Dictionary<string, object> JsonObject(HttpPage page)
         {
-            if (page.Status != 200) return null;
+            if (page.Status != 200 || page.Error.Length != 0 || string.IsNullOrWhiteSpace(page.Body)) return null;
             try { return _json.Deserialize<Dictionary<string, object>>(page.Body); }
             catch (ArgumentException) { return null; }
             catch (InvalidOperationException) { return null; }
+            catch (FormatException) { return null; }
+            catch (OverflowException) { return null; }
         }
 
         private static Dictionary<string, object> Child(Dictionary<string, object> data, string key)
@@ -212,7 +235,12 @@ namespace HaitNet
 
         private static LoginResult Retry(string message)
         {
-            return new LoginResult { Retryable = true, Message = message };
+            return new LoginResult(LoginState.WaitingForPortal, message);
+        }
+
+        private static LoginResult NetworkChanged()
+        {
+            return new LoginResult(LoginState.NetworkChanged, "连接或登录设置已变化，已中止本轮认证");
         }
 
         // ---------------------------------------------------------------- 端点发现
@@ -410,17 +438,26 @@ namespace HaitNet
 
         // ---------------------------------------------------------------- 结果判定
 
-        private static bool Interpret(HttpPage resp, out string message)
+        private enum LegacyReply { Success, Rejected, OperatorMismatch, Unknown }
+
+        private LegacyReply Interpret(HttpPage resp, out string message)
         {
             message = "";
-            if (resp.Status == 0)
-            {
-                message = "连接认证服务器失败";
-                return false;
-            }
-
             string body = resp.Body ?? "";
             string lower = body.ToLowerInvariant();
+            if (body.TrimStart().StartsWith("{"))
+            {
+                var data = JsonObject(resp);
+                string code = Value(data, "code");
+                if (code.Length == 0) code = Value(data, "result");
+                if (code.Length == 0) code = Value(data, "error");
+                if (code == "0") return LegacyReply.Success;
+                string reason = Value(data, "msg") + Value(data, "message");
+                if (!ExplicitRejection(reason) &&
+                    (TemporaryError(reason) || !Regex.IsMatch(code, @"\A-?[0-9]{1,8}\z"))) return LegacyReply.Unknown;
+                message = "旧版认证接口拒绝请求，请查看认证页";
+                return LegacyReply.Rejected;
+            }
 
             // 明确失败
             Match msga = Regex.Match(body, "msga\\s*=\\s*'([^']*)'", RegexOptions.IgnoreCase);
@@ -429,9 +466,12 @@ namespace HaitNet
                 string m = msga.Groups[1].Value.Trim();
                 if (m.IndexOf("成功", StringComparison.Ordinal) < 0)
                 {
+                    if (!ExplicitRejection(m) && TemporaryError(m)) return LegacyReply.Unknown;
+                    if (!ExplicitRejection(m) && Regex.IsMatch(m, "运营商(参数)?(错误|不匹配)"))
+                        return LegacyReply.OperatorMismatch;
                     message = m.Contains("密码") ? "账号或密码错误" :
                         m.Contains("用户不存在") ? "用户不存在" : "认证失败，请查看认证页";
-                    return false;
+                    return LegacyReply.Rejected;
                 }
             }
 
@@ -445,7 +485,7 @@ namespace HaitNet
                 if (body.IndexOf(w, StringComparison.Ordinal) >= 0)
                 {
                     message = w;
-                    return false;
+                    return LegacyReply.Rejected;
                 }
             }
 
@@ -455,24 +495,10 @@ namespace HaitNet
                 body.IndexOf("注销", StringComparison.Ordinal) >= 0)
             {
                 message = "已通过认证";
-                return true;
+                return LegacyReply.Success;
             }
 
-            // JSON 返回（新版 quickauth 可能是 JSON）
-            if (body.TrimStart().StartsWith("{"))
-            {
-                Match code = Regex.Match(body, "\"(?:code|result|error)\"\\s*:\\s*\"?(-?\\d+)\"?");
-                if (code.Success)
-                {
-                    int c = int.Parse(code.Groups[1].Value);
-                    if (c == 0) { message = "接口返回成功"; return true; }
-                    message = "接口返回 code=" + c;
-                    return false;
-                }
-            }
-
-            message = "无法识别的返回（HTTP " + resp.Status + "）";
-            return false;
+            return LegacyReply.Unknown;
         }
 
         // ---------------------------------------------------------------- HTTP
@@ -490,12 +516,32 @@ namespace HaitNet
         private HttpPage Request(string method, string url, Dictionary<string, string> form,
             string referer, bool allowRedirect, string jsonBody = null)
         {
+            // 只记录预定义阶段和耗时。URL、请求体、响应体和异常消息都可能带有凭据。
+            bool quickAuth = url.StartsWith(Primary + "/quickauth.do?", StringComparison.Ordinal);
+            bool init = url.StartsWith(Primary + "/PortalJsonAction.do?", StringComparison.Ordinal);
+            string stage = url == PasswordCheck ? "检查密码规则" :
+                url == DefaultEntry ? "获取门户地址" :
+                quickAuth ? "提交认证" : init ? "获取校园网会话" :
+                method == "POST" ? "旧版门户认证" : "打开旧版登录页";
+            int timeout = quickAuth || form != null ? 5000 : init ? 4000 : 2000;
+            var timer = Stopwatch.StartNew();
+            HttpPage page = SendHttp(method, url, form, referer, allowRedirect, jsonBody, timeout);
+            string outcome = page.Status == 0 ? "" : "HTTP " + page.Status;
+            if (page.Error.Length > 0) outcome += " " + page.Error;
+            else if (page.Status == 200 && string.IsNullOrWhiteSpace(page.Body)) outcome += " 空响应";
+            _log(stage + "：" + outcome.Trim() + "，耗时 " + timer.ElapsedMilliseconds + " ms");
+            return page;
+        }
+
+        private HttpPage SendHttp(string method, string url, Dictionary<string, string> form,
+            string referer, bool allowRedirect, string jsonBody, int timeout)
+        {
             HttpPage result = new HttpPage();
             try
             {
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
                 req.Method = method;
-                req.Timeout = jsonBody != null ? 1500 : 2000;
+                req.Timeout = timeout;
                 req.ReadWriteTimeout = req.Timeout;
                 req.AllowAutoRedirect = allowRedirect;
                 req.CookieContainer = _cookies;
@@ -545,33 +591,17 @@ namespace HaitNet
             }
             catch (WebException wex)
             {
+                result.Error = wex.Status == WebExceptionStatus.Timeout ? "请求超时" : wex.Status.ToString();
                 HttpWebResponse r = wex.Response as HttpWebResponse;
                 if (r != null)
                 {
                     result.Status = (int)r.StatusCode;
-                    result.Location = r.Headers["Location"] ?? "";
-
-                    try
-                    {
-                        using (Stream s = r.GetResponseStream())
-                        {
-                            if (s != null)
-                            {
-                                using (StreamReader sr = new StreamReader(s, Encoding.UTF8))
-                                {
-                                    result.Body = sr.ReadToEnd();
-                                }
-                            }
-                        }
-                    }
-                    catch
-                    {
-                    }
                     r.Close();
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                result.Error = ex.GetType().Name;
             }
             return result;
         }
@@ -656,10 +686,7 @@ namespace HaitNet
 
         private static LoginResult Fail(string msg)
         {
-            LoginResult r = new LoginResult();
-            r.Ok = false;
-            r.Message = msg;
-            return r;
+            return new LoginResult(LoginState.Rejected, msg);
         }
     }
 }

@@ -68,6 +68,7 @@ namespace HaitNet
     internal static class NetInfo
     {
         private const string ConnectivityProbe = "http://connect.rom.miui.com/generate_204";
+        private const string BackupProbe = "http://www.msftconnecttest.com/connecttest.txt";
 
         public static CampusWifi ReadWifi(string prefix, string target = "")
         {
@@ -234,22 +235,53 @@ namespace HaitNet
         public static bool Probe(IPAddress address)
         {
             if (address == null) return false;
+            string first, second;
+            if (ProbeEndpoint(address, false, out first)) return true;
+            bool connected = ProbeEndpoint(address, true, out second);
+            Logger.Info("联网复查：主检测 " + first + "，备用检测 " + second);
+            return connected;
+        }
+
+        // 不跟随门户重定向，避免把拦截页的 HTTP 200 当成外网畅通。
+        internal static bool MatchesProbe(bool backup, int status, Stream body)
+        {
+            if (!backup) return status == 204;
+            if (status != 200 || body == null) return false;
+            const string expected = "Microsoft Connect Test";
+            foreach (char ch in expected)
+                if (body.ReadByte() != ch) return false;
+            return body.ReadByte() == -1;
+        }
+
+        private static bool ProbeEndpoint(IPAddress address, bool backup, out string detail)
+        {
+            var elapsed = Stopwatch.StartNew();
+            detail = "失败";
             try
             {
-                var request = (HttpWebRequest)WebRequest.Create(ConnectivityProbe);
+                var request = (HttpWebRequest)WebRequest.Create(backup ? BackupProbe : ConnectivityProbe);
                 Bind(request, address);
                 request.AllowAutoRedirect = false;
                 request.Timeout = 1500;
                 request.ReadWriteTimeout = 1500;
                 using (var response = (HttpWebResponse)request.GetResponse())
-                    return response.StatusCode == HttpStatusCode.NoContent;
+                {
+                    int status = (int)response.StatusCode;
+                    bool ok = MatchesProbe(backup, status, response.GetResponseStream());
+                    detail = "HTTP " + status + (ok ? " 通过" : " 未通过");
+                    return ok;
+                }
             }
             catch (WebException ex)
             {
+                var http = ex.Response as HttpWebResponse;
+                detail = http == null ? ex.Status.ToString() : "HTTP " + (int)http.StatusCode;
                 if (ex.Response != null) ex.Response.Close();
                 return false;
             }
-            catch (SocketException) { return false; }
+            catch (SocketException ex) { detail = ex.SocketErrorCode.ToString(); return false; }
+            catch (IOException) { detail = "读取失败"; return false; }
+            finally { detail += "（" + elapsed.ElapsedMilliseconds + " ms）"; }
         }
 
         public static bool RenewDhcp(CampusWifi wifi)
