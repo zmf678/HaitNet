@@ -95,7 +95,8 @@ namespace HaitNet
                 if (page.Status != 200 || page.Body.Length == 0 || page.Error.Length != 0) continue;
 
                 Dictionary<string, string> hidden = ParseInputs(page.Body);
-                string wlanuserip = Get(hidden, "wlanuserip", ep.UserIp);
+                // 普通拦截页也可能返回 200。旧门户必须明确给出当前网卡的会话地址。
+                string wlanuserip = Get(hidden, "wlanuserip", "");
                 if (wlanuserip != ip) continue;
                 string wlanacip = Get(hidden, "wlanacIp", "");
                 string wlanacname = Get(hidden, "wlanacname", ep.AcName);
