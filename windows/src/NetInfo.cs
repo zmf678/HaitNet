@@ -24,6 +24,8 @@ namespace HaitNet
         public string Gateway = "";
         public IPAddress Address;
         public bool? WindowsInternet;
+        public int InterfaceIndex;
+        public bool DhcpEnabled;
 
         public bool IsCampus(string prefix, string target = "")
         {
@@ -146,6 +148,19 @@ namespace HaitNet
         {
             var wifi = new CampusWifi { Interface = adapter.Name, Ssid = ssid };
             IPInterfaceProperties props = adapter.GetIPProperties();
+            if (adapter.Supports(NetworkInterfaceComponent.IPv4))
+            {
+                try
+                {
+                    var ipv4 = props.GetIPv4Properties();
+                    if (ipv4 != null)
+                    {
+                        wifi.InterfaceIndex = ipv4.Index;
+                        wifi.DhcpEnabled = ipv4.IsDhcpEnabled;
+                    }
+                }
+                catch (NetworkInformationException) { } // 网卡正在切换时仅跳过自动续租。
+            }
             var gateway = props.GatewayAddresses.FirstOrDefault(g => g.Address.AddressFamily == AddressFamily.InterNetwork
                 && !g.Address.Equals(IPAddress.Any));
             if (gateway != null) wifi.Gateway = gateway.Address.ToString();
@@ -235,9 +250,14 @@ namespace HaitNet
             };
         }
 
+        private static bool SafeInterface(string name)
+        {
+            return !string.IsNullOrWhiteSpace(name) && name.IndexOfAny(new[] { '*', '?', '"', '\\', '\r', '\n', '\0' }) < 0;
+        }
+
         public static bool RenewDhcp(CampusWifi wifi)
         {
-            if (wifi.Interface.Length == 0) return false;
+            if (!wifi.DhcpEnabled || !SafeInterface(wifi.Interface)) return false;
             int code;
             Run("ipconfig", "/renew \"" + wifi.Interface + "\"", 12000, out code);
             return code == 0;
@@ -254,7 +274,7 @@ namespace HaitNet
             code = -1;
             try
             {
-                var settings = new ProcessStartInfo(file, args);
+                var settings = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, file + ".exe"), args);
                 settings.UseShellExecute = false;
                 settings.CreateNoWindow = true;
                 settings.RedirectStandardOutput = true;

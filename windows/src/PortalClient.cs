@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Text;
+using System.Threading;
 using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 
@@ -56,8 +57,16 @@ namespace HaitNet
         private readonly Func<bool> _sameConnection;
         private readonly Action<string> _log;
 
-        public PortalClient(IPAddress address, Func<bool> sameConnection, Action<string> log)
+        private readonly CancellationToken _stop;
+        private readonly bool _gatewayFault;
+        public bool ReceivedResponse { get; private set; }
+        public bool Submitted { get; private set; }
+
+        public PortalClient(IPAddress address, Func<bool> sameConnection, Action<string> log,
+            CancellationToken stop = default(CancellationToken), bool gatewayFault = false)
         {
+            _stop = stop;
+            _gatewayFault = gatewayFault;
             _address = address;
             _sameConnection = sameConnection;
             _log = log;
@@ -76,6 +85,8 @@ namespace HaitNet
             LoginResult quick = QuickLogin(DirectUrl(_address), username, password, op);
             if (quick.State != LoginState.WaitingForPortal) return quick;
 
+            // 网关异常时仍直连一次主门户，避免把陈旧的邻居表当成确凿的断网证据。
+            if (_gatewayFault && !ReceivedResponse) return quick;
             List<Endpoint> endpoints = Discover(ip);
 
             foreach (Endpoint ep in endpoints)
@@ -525,8 +536,14 @@ namespace HaitNet
                 quickAuth ? "提交认证" : init ? "获取校园网会话" :
                 method == "POST" ? "旧版门户认证" : "打开旧版登录页";
             int timeout = quickAuth || form != null ? 5000 : init ? 4000 : 2000;
+            if (_gatewayFault && init) timeout = 1500;
+            // 已提交的认证要等到结果和复查完成，不能因点击一键连接而再次提交。
+            if (!Submitted) _stop.ThrowIfCancellationRequested();
+            if (quickAuth || form != null) Submitted = true;
             var timer = Stopwatch.StartNew();
             HttpPage page = SendHttp(method, url, form, referer, allowRedirect, jsonBody, timeout);
+            if (page.Status > 0) ReceivedResponse = true;
+            if (!Submitted) _stop.ThrowIfCancellationRequested();
             string outcome = page.Status == 0 ? "" : "HTTP " + page.Status;
             if (page.Error.Length > 0) outcome += " " + page.Error;
             else if (page.Status == 200 && string.IsNullOrWhiteSpace(page.Body)) outcome += " 空响应";
@@ -570,6 +587,7 @@ namespace HaitNet
                     }
                 }
 
+                using (NetInfo.AbortWhenCancelled(req, Submitted ? CancellationToken.None : _stop))
                 using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
                 {
                     result.Status = (int)resp.StatusCode;

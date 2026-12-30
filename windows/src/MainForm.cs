@@ -53,7 +53,10 @@ namespace HaitNet
         private System.Windows.Forms.Timer _timer;
 
         private volatile bool _busy;
-        private bool _manualQueued;
+        private readonly NetworkRecovery _recovery = new NetworkRecovery();
+        private CancellationTokenSource _background;
+        private bool _manualQueued, _queuedRepair, _queuedReconnect;
+        private RoundButton _btnReconnect;
         private string _queuedSsid = "";
         private bool _joiningWifi;
         private DateTime _lastLogin = DateTime.MinValue;
@@ -264,8 +267,9 @@ namespace HaitNet
                 ForeColor = Ui.Ink, Font = new Font("Microsoft YaHei UI", 9F), AccessibleName = "运行日志"
             };
             console.Controls.Add(_txtLog);
-            _btnDiag = AddButton(diagnostics, "网络诊断", 20, 279, 147, 42, false, delegate { DoDiagnose(); });
-            _btnFix = AddButton(diagnostics, "修复网络", 180, 279, 148, 42, false, delegate { DoRepair(); });
+            _btnDiag = AddButton(diagnostics, "网络诊断", 20, 279, 96, 42, false, delegate { DoDiagnose(); });
+            _btnFix = AddButton(diagnostics, "修复网络", 126, 279, 96, 42, false, delegate { DoRepair(); });
+            _btnReconnect = AddButton(diagnostics, "重连 Wi-Fi", 232, 279, 96, 42, false, delegate { DoReconnect(); });
 
         }
 
@@ -357,6 +361,7 @@ namespace HaitNet
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             if (_timer != null) _timer.Stop();
+            if (_background != null) _background.Cancel();
             Logger.OnLine -= AppendLog;
             base.OnFormClosing(e);
         }
@@ -495,7 +500,7 @@ namespace HaitNet
                 index = _config.Accounts.Count;
                 _config.Accounts.Add(account);
             }
-            else _config.Accounts[index] = account;
+            else if (!SameAccount(old, account)) _config.Accounts[index] = account;
             _config.Selected = index;
             string prefix = _config.SsidPrefix;
             bool autoLogin = _config.AutoLogin;
@@ -601,21 +606,105 @@ namespace HaitNet
             if (SaveForm()) ConnectWhenIdle("");
         }
 
-        private void ConnectWhenIdle(string ssid)
+        private void ConnectWhenIdle(string ssid, bool repair = false, bool reconnect = false)
         {
             if (_busy)
             {
+                if (_background == null) return;
                 _manualQueued = true;
                 _queuedSsid = ssid;
-                Logger.Info("当前检查结束后开始一键连接");
+                _queuedRepair = repair;
+                _queuedReconnect = reconnect;
+                SetButtons(false);
+                _lblStatus.Text = "正在切换到手动操作";
+                _background.Cancel();
+                Logger.Info("优先处理手动操作，已提交的认证会先确认结果");
                 return;
             }
-            RunConnection(true, false, false, ssid);
+            if (reconnect) ConfirmReconnect();
+            else RunConnection(true, false, repair, ssid);
         }
 
-        private void DoCheckAsync() { RunConnection(false, true, false); }
         private void DoDiagnose() { RunConnection(false, true, false); }
-        private void DoRepair() { RunConnection(true, false, true); }
+        private void DoRepair() { ConnectWhenIdle("", true); }
+        private void DoReconnect() { ConnectWhenIdle("", false, true); }
+
+        private void ConfirmReconnect()
+        {
+            _joiningWifi = true;
+            SetButtons(false);
+            string prefix = _config.SsidPrefix;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    var original = NetInfo.ReadWifi(prefix);
+                    if (!original.IsCampus(CampusWifi.DefaultPrefix))
+                    {
+                        Logger.Warn("请在系统 Wi-Fi 中选择校园网，未断开当前网络");
+                        SafeUi(OpenSystemWifi);
+                        return;
+                    }
+                    bool confirmed = (bool)Invoke(new Func<bool>(delegate
+                    {
+                        return MessageBox.Show(this, "将短暂断开并重新连接 " + original.Ssid +
+                            "，可能中断下载或通话。确定继续吗？", "重连校园 Wi-Fi", MessageBoxButtons.YesNo,
+                            MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+                    }));
+                    if (!confirmed || IsDisposed) return;
+                    if (NetInfo.Reconnect(original, prefix))
+                        Logger.Info("已请求重连原校园 Wi-Fi，等待系统连接");
+                    else
+                    {
+                        Logger.Warn("无法自动重连或网络已变化，请在系统 Wi-Fi 中确认连接");
+                        SafeUi(OpenSystemWifi);
+                    }
+                }
+                catch (Exception ex) { Logger.Warn("重连未完成：" + ex.GetType().Name); }
+                finally
+                {
+                    SafeUi(delegate
+                    {
+                        _joiningWifi = false;
+                        SetButtons(true);
+                        _nextCheck = DateTime.MinValue;
+                        _nextWifiJoin = DateTime.Now.AddSeconds(30);
+                    });
+                }
+            });
+        }
+
+        private void Stage(string text, CampusWifi wifi)
+        {
+            SafeUi(delegate { if (!_manualQueued) RenderStatus(text, wifi, false); });
+        }
+
+        private void RecoverLink(CampusWifi wifi, Account account, string prefix, GatewayState state,
+            CancellationToken stop)
+        {
+            if (!_config.AutoLogin) { _recovery.Reset(); return; }
+            if (!_recovery.Observe(wifi, account, state, DateTime.UtcNow)) return;
+            stop.ThrowIfCancellationRequested();
+            var current = NetInfo.ReadWifi(prefix, wifi.Ssid);
+            if (!NetInfo.SameLink(wifi, current) || !current.DhcpEnabled || current.WindowsInternet == true ||
+                !NetworkRecovery.Fault(NetInfo.Gateway(current)) || !_config.AutoLogin || _config.Active != account ||
+                _config.SsidPrefix != prefix || IsDisposed)
+            {
+                _recovery.Reset();
+                return;
+            }
+            stop.ThrowIfCancellationRequested();
+            Stage("正在续租校园网 IP", current);
+            _recovery.RecordRenewal(DateTime.UtcNow);
+            Logger.Info("校园网连续三次出现地址或网关异常，正在自动续租 DHCP");
+            if (NetInfo.RenewDhcp(current)) Logger.Info("续租命令已完成，将重新检查校园网");
+            else Logger.Warn("自动续租未完成，可选择「重连 Wi-Fi」");
+        }
+
+        private static bool SameAccount(Account a, Account b)
+        {
+            return a == b || (a != null && b != null && a.Username == b.Username && a.Operator == b.Operator && a.Password == b.Password);
+        }
 
         private void ResetLoginState()
         {
@@ -636,6 +725,7 @@ namespace HaitNet
             public NetworkCheck After;
             public bool ConfirmedLoss;
             public bool Holding;
+            public string LinkFault = "";
             public bool Conflict;
             public bool SameNetwork = true;
             public long DurationMs;
@@ -707,8 +797,10 @@ namespace HaitNet
             }
             else if (round.Holding)
                 Notice("认证已通过，正在等待外网放行，暂不重复提交");
+            else if (round.LinkFault.Length > 0)
+                Notice(round.LinkFault + "，将复查。持续异常可选择「重连 Wi-Fi」", true);
             else if (result != null && result.State == LoginState.WaitingForPortal)
-                Notice("服务器异常 · 未取得可用校园网会话，稍后复查", true);
+                Notice("未取得校园网会话，等待认证服务器响应", true);
             else if (result != null && !result.Ok)
                 Notice(result.Message, true);
             else if (status == "等待复查联网")
@@ -740,6 +832,8 @@ namespace HaitNet
             if (_busy || _joiningWifi) return;
             _busy = true;
             if (manual) SetButtons(false);
+            _background = manual ? null : new CancellationTokenSource();
+            CancellationToken stop = manual ? CancellationToken.None : _background.Token;
             Account account = _config.Active;
             string prefix = _config.SsidPrefix;
             bool authenticate = manual || (!diagnose && _config.AutoLogin);
@@ -763,9 +857,12 @@ namespace HaitNet
                 string status = "等待校园网 Wi-Fi";
                 string session = "";
                 bool scannedForAutoJoin = false;
+                bool interrupted = false;
+                PortalClient client = null;
                 try
                 {
                     wifi = NetInfo.ReadWifi(prefix, requestedSsid);
+                    stop.ThrowIfCancellationRequested();
                     if (autoJoin && wifi.Ssid.Length == 0 && wifi.Interface.Length > 0)
                     {
                         scannedForAutoJoin = true;
@@ -777,6 +874,7 @@ namespace HaitNet
                             choice = NetInfo.SelectJoinCandidate(choices, prefix, attempted);
                         }
                         CampusWifi latest = NetInfo.ReadWifi(prefix);
+                        stop.ThrowIfCancellationRequested();
                         if (choice != null && latest.Ssid.Length == 0 && latest.Interface == wifi.Interface)
                         {
                             attempted.Add(choice.Ssid);
@@ -795,7 +893,9 @@ namespace HaitNet
                         session = "";
                         result = null;
                         round = new CheckRound();
+                        stop.ThrowIfCancellationRequested();
                         bool campus = wifi.IsCampus(prefix, requestedSsid);
+                        if (!campus || !authenticate || !hasAccount) _recovery.Reset();
                         if (campus) allowManualJoin = false;
                         if (!campus && allowManualJoin && wait.Elapsed.TotalSeconds >= nextJoin)
                         {
@@ -814,6 +914,8 @@ namespace HaitNet
                         if (repair)
                         {
                             if (!campus) break;
+                            Stage("正在续租校园网 IP", wifi);
+                            _recovery.RecordRenewal(DateTime.UtcNow);
                             Logger.Info(NetInfo.RenewDhcp(wifi) ? "校园网网卡已续租" : "校园网网卡续租未完成");
                             repair = false;
                             wifi = NetInfo.ReadWifi(prefix, requestedSsid);
@@ -826,23 +928,36 @@ namespace HaitNet
                         {
                             CampusWifi current = wifi;
                             string stage = status;
-                            SafeUi(delegate { RenderStatus(stage, current, false); });
+                            Stage(stage, current);
                             if (manual) Logger.Detail(stage);
                             lastStage = status;
+                        }
+                        if (campus && wifi.Address == null && authenticate && hasAccount)
+                        {
+                            round.LinkFault = NetInfo.DescribeGateway(GatewayState.NoAddress);
+                            RecoverLink(wifi, account, prefix, GatewayState.NoAddress, stop);
                         }
                         if (campus && wifi.Address != null)
                         {
                             session = SessionKey(wifi);
-                            round.Before = NetInfo.CheckInternet(wifi);
+                            if (manual || diagnose || session != onlineBefore) Stage("正在检查外网连接", wifi);
+                            round.Before = NetInfo.CheckInternet(wifi, stop);
                             NetworkCheck check = round.Before;
+                            GatewayState gateway = check.Online && !diagnose ? GatewayState.Unknown : NetInfo.Gateway(wifi);
+                            bool badGateway = NetworkRecovery.Fault(gateway) && !check.Online &&
+                                check.Verdict != NetworkVerdict.CampusPortal;
+                            if (check.Online || check.Verdict == NetworkVerdict.CampusPortal || session == blocked ||
+                                session == pendingSession || wifi.WindowsInternet == true) _recovery.Reset();
                             if (diagnose || check.Summary.Length > 0)
-                                Logger.Detail("联网检测：" + check.Details);
+                                Logger.Detail("联网检测：" + check.Details + (check.Online && !diagnose ? "" :
+                                    "，" + NetInfo.DescribeGateway(gateway)));
                             round.ConfirmedLoss = check.Verdict == NetworkVerdict.CampusPortal ||
                                 (check.Verdict == NetworkVerdict.Unreachable && session != onlineBefore);
 
                             if (!authenticate || !hasAccount || (!manual && session == blocked))
                             {
-                                status = check.Online ? "已联网" : session == blocked ? "请检查账号或打开认证页" : "校园网待认证";
+                                status = check.Online ? "已联网" : session == blocked ? "请检查账号或打开认证页" :
+                                    badGateway ? "等待网关恢复" : "校园网待认证";
                                 break;
                             }
                             if (check.Online)
@@ -866,6 +981,8 @@ namespace HaitNet
                                 break;
                             }
 
+                            stop.ThrowIfCancellationRequested();
+                            Stage(badGateway ? "网关异常，正在核实" : "正在获取校园网会话", wifi);
                             Func<bool> sameConnection = delegate
                             {
                                 if ((!manual && !_config.AutoLogin) || _config.Active != account ||
@@ -873,8 +990,28 @@ namespace HaitNet
                                 CampusWifi latest = NetInfo.ReadWifi(prefix, requestedSsid);
                                 return latest.Address != null && SessionKey(latest) == session;
                             };
-                            result = new PortalClient(wifi.Address, sameConnection, Logger.Detail)
-                                .Login(account.Username, account.Password, account.Operator);
+                            CampusWifi beforeLogin = wifi;
+                            client = new PortalClient(wifi.Address, sameConnection, delegate(string message)
+                            {
+                                Logger.Detail(message);
+                                if (message.StartsWith("认证服务器已响应") || message.StartsWith("登录页已加载"))
+                                    Stage("正在验证校园网账号", beforeLogin);
+                            }, stop, badGateway);
+                            result = client.Login(account.Username, account.Password, account.Operator);
+                            if (!client.ReceivedResponse && result.State == LoginState.WaitingForPortal &&
+                                check.Verdict != NetworkVerdict.CampusPortal)
+                            {
+                                // 直连门户也未收到响应。再次取样，避免使用登录前已过期的网关状态。
+                                gateway = NetInfo.Gateway(wifi);
+                                if (NetworkRecovery.Fault(gateway))
+                                {
+                                    round.LinkFault = NetInfo.DescribeGateway(gateway);
+                                    status = "等待网关恢复";
+                                    RecoverLink(wifi, account, prefix, gateway, stop);
+                                    break;
+                                }
+                            }
+                            _recovery.Reset();
                             if (result.State == LoginState.NetworkChanged)
                             {
                                 wifi = NetInfo.ReadWifi(prefix);
@@ -886,6 +1023,7 @@ namespace HaitNet
                             {
                                 bool accepted = result.State == LoginState.Authenticated;
                                 CampusWifi latest;
+                                Stage("正在复查外网连接", wifi);
                                 round.After = VerifyAfterLogin(wifi, accepted, prefix, requestedSsid, out latest);
                                 round.SameNetwork = round.After != null;
                                 if (!round.SameNetwork)
@@ -913,7 +1051,9 @@ namespace HaitNet
                             }
                             status = "等待认证服务器";
                         }
-                        if (!manual || wait.Elapsed.TotalSeconds >= 110) break;
+                        // 已连上校园网后交还定时器继续复查。未启用自动登录时，给手动连接留出获取 IP 的时间。
+                        if (!manual || (campus && (wifi.Address != null || _config.AutoLogin)) ||
+                            wait.Elapsed.TotalSeconds >= 30) break;
                         Thread.Sleep(1800);
                         wifi = NetInfo.ReadWifi(prefix, requestedSsid);
                     } while (true);
@@ -921,10 +1061,12 @@ namespace HaitNet
                     if (diagnose)
                     {
                         Logger.Info("诊断：Wi-Fi " + wifi.Ssid + "，网卡 " + wifi.Interface +
-                            "，IPv4 " + wifi.Address + "，网关 " + wifi.Gateway + "，" + status +
+                            "，IPv4 " + wifi.Address + "，网关 " + wifi.Gateway + "，" + status + "，" +
+                            NetInfo.DescribeGateway(NetInfo.Gateway(wifi)) +
                             (round.Before == null ? "" : "，" + round.Before.Details));
                     }
                 }
+                catch (OperationCanceledException) { interrupted = true; }
                 catch (Exception ex)
                 {
                     status = "连接未完成";
@@ -933,7 +1075,8 @@ namespace HaitNet
                 SafeUi(delegate
                 {
                     _busy = false;
-                    if (manual) SetButtons(true);
+                    if (_background != null) { _background.Dispose(); _background = null; }
+                    if (manual || _manualQueued) SetButtons(true);
                     if (prefix == _config.SsidPrefix)
                     {
                         if (scannedForAutoJoin)
@@ -943,14 +1086,21 @@ namespace HaitNet
                         }
                         if (wifi.IsCampus(prefix) && wifi.Address != null) _autoJoinAttempts.Clear();
                     }
-                    round.DurationMs = elapsed.ElapsedMilliseconds;
-                    _nextCheck = DateTime.Now.AddSeconds(account != _config.Active || prefix != _config.SsidPrefix ? 0 :
-                        ScheduleNextCheck(wifi, session, result, status, manual, delay, round));
-                    RenderStatus(status, wifi, status == "已联网");
+                    if (!interrupted)
+                    {
+                        round.DurationMs = elapsed.ElapsedMilliseconds;
+                        bool submitted = client != null && client.Submitted;
+                        _nextCheck = DateTime.Now.AddSeconds(!SameAccount(account, _config.Active) || prefix != _config.SsidPrefix ? 0 :
+                            ScheduleNextCheck(wifi, session, result, status, manual, delay, round));
+                        RenderStatus(status, wifi, status == "已联网");
+                        if (_manualQueued && submitted && !_queuedRepair && !_queuedReconnect &&
+                            (_queuedSsid.Length == 0 || _queuedSsid == wifi.Ssid) &&
+                            SameAccount(account, _config.Active)) _manualQueued = false;
+                    }
                     if (_manualQueued && !_joiningWifi)
                     {
                         _manualQueued = false;
-                        RunConnection(true, false, false, _queuedSsid);
+                        ConnectWhenIdle(_queuedSsid, _queuedRepair, _queuedReconnect);
                     }
                 });
             });
@@ -1105,6 +1255,7 @@ namespace HaitNet
             _btnStop.Enabled = enabled;
             _btnWeb.Enabled = enabled;
             _btnFix.Enabled = enabled;
+            _btnReconnect.Enabled = enabled;
             _btnDiag.Enabled = enabled;
             _btnWifi.Enabled = enabled;
             _accounts.Enabled = enabled;

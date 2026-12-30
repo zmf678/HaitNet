@@ -1,5 +1,8 @@
 using System;
 using System.Diagnostics;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -79,7 +82,7 @@ namespace HaitNet
             return Encoding.UTF8.GetString(data, 0, used) + (used == data.Length ? "\0" : "");
         }
 
-        private static ProbeResult ProbeEndpoint(IPAddress address, ProbeTarget target, out string detail)
+        private static ProbeResult ProbeEndpoint(IPAddress address, ProbeTarget target, CancellationToken stop, out string detail)
         {
             var elapsed = Stopwatch.StartNew();
             detail = "失败";
@@ -90,6 +93,7 @@ namespace HaitNet
                 request.AllowAutoRedirect = false;
                 request.Timeout = target == ProbeTarget.Apple ? 2200 : 1500;
                 request.ReadWriteTimeout = request.Timeout;
+                using (AbortWhenCancelled(request, stop))
                 using (var response = (HttpWebResponse)request.GetResponse())
                 {
                     int status = (int)response.StatusCode;
@@ -112,31 +116,106 @@ namespace HaitNet
             return ProbeResult.Failed;
         }
 
-        public static NetworkCheck CheckInternet(CampusWifi wifi)
+        // DNS 可能超出 HttpWebRequest.Timeout。即使系统解析尚未返回，调用方也只等这一轮的预算。
+        internal const int CheckBudgetMs = 3000;
+        private static readonly SemaphoreSlim ProbeSlots = new SemaphoreSlim(6);
+
+        internal static CancellationTokenRegistration AbortWhenCancelled(HttpWebRequest request, CancellationToken stop)
+        {
+            return stop.Register(delegate
+            {
+                // Abort 在部分系统会等待网络栈，不能阻塞 UI 或占用本轮时限。
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    try { request.Abort(); }
+                    catch (WebException) { }
+                    catch (ObjectDisposedException) { }
+                });
+            });
+        }
+
+        private sealed class Probe
+        {
+            public ProbeTarget Target;
+            public ProbeResult Result;
+            public string Detail;
+        }
+
+        private static Task<Probe> StartProbe(IPAddress address, ProbeTarget target, CancellationToken stop)
+        {
+            return Task.Run(delegate
+            {
+                var probe = new Probe { Target = target, Result = ProbeResult.Failed, Detail = "上一轮请求尚未释放" };
+                if (!ProbeSlots.Wait(0)) return probe;
+                try
+                {
+                    if (!stop.IsCancellationRequested)
+                        probe.Result = ProbeEndpoint(address, target, stop, out probe.Detail);
+                }
+                catch (Exception ex) { probe.Detail = ex.GetType().Name; }
+                finally { ProbeSlots.Release(); }
+                return probe;
+            });
+        }
+
+        public static NetworkCheck CheckInternet(CampusWifi wifi, CancellationToken stop = default(CancellationToken))
         {
             if (wifi.Address == null) return new NetworkCheck(NetworkVerdict.Unreachable, "等待校园网 IP", "");
-            string a, b, c;
-            var first = ProbeEndpoint(wifi.Address, ProbeTarget.Primary, out a);
-            if (first == ProbeResult.Passed) return new NetworkCheck(NetworkVerdict.Online, "", "主检测 " + a);
-            var second = ProbeEndpoint(wifi.Address, ProbeTarget.Microsoft, out b);
-            string trace = "Windows " + (wifi.WindowsInternet == null ? "未知" : wifi.WindowsInternet.Value ? "可联网" : "受限") +
-                "，主检测 " + a + "，备用 " + b;
-            if (second == ProbeResult.Passed && first != ProbeResult.Portal)
-                return new NetworkCheck(NetworkVerdict.Online, "主检测异常，备用检测通过", trace);
-
-            // 两个独立地址均指向学校门户时，避免为第三次检测额外等待 TLS 超时。
-            if (first == ProbeResult.Portal && second == ProbeResult.Portal)
-                return new NetworkCheck(NetworkVerdict.CampusPortal, "检测到校园登录页", trace);
-
-            var third = ProbeEndpoint(wifi.Address, ProbeTarget.Apple, out c);
-            trace += "，HTTPS " + c;
-            if (third == ProbeResult.Passed)
-                return new NetworkCheck(NetworkVerdict.Online, "检测异常，HTTPS 复核通过", trace);
-            if (first == ProbeResult.Portal || second == ProbeResult.Portal)
-                return new NetworkCheck(NetworkVerdict.CampusPortal, "检测到校园登录页", trace);
-            if (wifi.WindowsInternet == true)
-                return new NetworkCheck(NetworkVerdict.WindowsOnly, "检测异常，Windows 仍报告在线", trace);
-            return new NetworkCheck(NetworkVerdict.Unreachable, "三项检测均未通过", trace);
+            stop.ThrowIfCancellationRequested();
+            var clock = Stopwatch.StartNew();
+            var pending = new List<Task<Probe>>();
+            string[] names = { "主检测", "备用", "HTTPS" };
+            var details = new string[names.Length];
+            int launched = 0, portals = 0, nextLaunch = 0;
+            bool primaryPortal = false;
+            NetworkVerdict verdict = wifi.WindowsInternet == true ? NetworkVerdict.WindowsOnly : NetworkVerdict.Unreachable;
+            string summary = wifi.WindowsInternet == true ? "检测异常，Windows 仍报告在线" : "三项检测均未通过";
+            using (var finish = new CancellationTokenSource())
+            {
+                try
+                {
+                    while (clock.ElapsedMilliseconds < CheckBudgetMs)
+                    {
+                        stop.ThrowIfCancellationRequested();
+                        int now = (int)clock.ElapsedMilliseconds;
+                        // 快速成功时只访问主站。前一项慢或失败时，后续探测不等它超时。
+                        if (launched < names.Length && (pending.Count == 0 || now >= nextLaunch))
+                        {
+                            pending.Add(StartProbe(wifi.Address, (ProbeTarget)launched++, finish.Token));
+                            nextLaunch = now + 150;
+                        }
+                        if (pending.Count == 0) break;
+                        int until = launched < names.Length ? Math.Min(nextLaunch, CheckBudgetMs) : CheckBudgetMs;
+                        int done = Task.WaitAny(pending.ToArray(), Math.Max(0, until - (int)clock.ElapsedMilliseconds), stop);
+                        if (done < 0) continue;
+                        Probe item = pending[done].Result;
+                        pending.RemoveAt(done);
+                        details[(int)item.Target] = item.Detail;
+                        if (item.Result == ProbeResult.Passed && !(item.Target == ProbeTarget.Microsoft && primaryPortal))
+                        {
+                            verdict = NetworkVerdict.Online;
+                            summary = item.Target == ProbeTarget.Primary ? "" :
+                                item.Target == ProbeTarget.Microsoft ? "备用检测通过" : "HTTPS 复核通过";
+                            break;
+                        }
+                        if (item.Result == ProbeResult.Portal && item.Target != ProbeTarget.Apple)
+                        {
+                            primaryPortal |= item.Target == ProbeTarget.Primary;
+                            verdict = NetworkVerdict.CampusPortal;
+                            summary = "检测到校园登录页";
+                            if (++portals == 2) break;
+                        }
+                    }
+                }
+                finally { finish.Cancel(); }
+            }
+            stop.ThrowIfCancellationRequested();
+            var trace = new List<string>();
+            trace.Add("Windows " + (wifi.WindowsInternet == null ? "未知" : wifi.WindowsInternet.Value ? "可联网" : "受限"));
+            for (int i = 0; i < launched; i++)
+                trace.Add(names[i] + " " + (details[i] ?? (clock.ElapsedMilliseconds >= CheckBudgetMs ? "总时限到期" : "提前结束")));
+            trace.Add("合计 " + clock.ElapsedMilliseconds + " ms");
+            return new NetworkCheck(verdict, summary, string.Join("，", trace));
         }
     }
 }
