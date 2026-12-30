@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -33,5 +33,13 @@ jobs:
         with:
           name: HaitNet-Apple
           path: apple/build/export/*
+          if-no-files-found: error
+          retention-days: 14
+      - name: Launch on Mac and iPhone simulator
+        run: bash apple/smoke.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Apple-Preview
+          path: apple/build/smoke/*.png
           if-no-files-found: error
           retention-days: 14

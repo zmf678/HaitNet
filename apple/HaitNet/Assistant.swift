@@ -20,6 +20,12 @@ final class Assistant: ObservableObject {
     private var generation = 0
     private var lastMessage = ""
     private var foreground = false
+    private var currentSession: URLSession?
+
+    private func interrupt() {
+        generation += 1
+        currentSession?.invalidateAndCancel()
+    }
 
     init() {
         do {
@@ -50,7 +56,7 @@ final class Assistant: ObservableObject {
     func setAutomatic(_ enabled: Bool) {
         automatic = enabled && saved != nil && saved == account
         UserDefaults.standard.set(automatic, forKey: "checkOnOpen")
-        if !automatic { generation += 1 }
+        if !automatic { interrupt() }
         log(automatic ? "已开启自动登录" : "已暂停自动登录")
     }
 
@@ -59,7 +65,7 @@ final class Assistant: ObservableObject {
         do {
             try Vault.save(account)
             if saved != account {
-                setAutomatic(false)
+                if automatic { setAutomatic(false) }
                 blocked = false
             }
             saved = account
@@ -91,7 +97,7 @@ final class Assistant: ObservableObject {
         if latest != wireless {
             wireless = latest
             online = false
-            generation += 1
+            interrupt()
             blocked = false
             holdUntil = .distantPast
             if latest != nil {
@@ -105,7 +111,7 @@ final class Assistant: ObservableObject {
     func active(_ active: Bool) {
         #if os(iOS)
         foreground = active
-        if !active { generation += 1 }
+        if !active { interrupt() }
         #else
         foreground = true
         #endif
@@ -122,11 +128,13 @@ final class Assistant: ObservableObject {
         guard foreground, !busy else { return }
         refresh()
         guard let wifi = wireless else { return }
+        if mode == .scheduled && blocked { return }
         let canAuto = automatic && saved == account && !blocked && Date() >= holdUntil
         if mode == .scheduled && (!automatic || saved != account) { return }
         let selected = account
         let serial = generation
         let session = Transport.session()
+        currentSession = session
         let path = monitor
         let service = Portal(ip: wifi.ip, send: Transport.send(using: session)) {
             path.currentPath.availableInterfaces.contains { $0.type == .wifi && $0.name == wifi.name } &&
@@ -135,6 +143,7 @@ final class Assistant: ObservableObject {
         busy = true
         defer {
             session.invalidateAndCancel()
+            currentSession = nil
             busy = false
             refresh()
             if serial != generation && wireless != nil {
@@ -163,6 +172,7 @@ final class Assistant: ObservableObject {
             }
             return
         }
+        if mode == .manual { blocked = false }
         guard selected.valid else { status("请完善账号", "填写学号、密码并选择运营商。"); return }
         title = "正在认证"
         hint = "核对本机 IP 和门户会话，完成后复查外网。"

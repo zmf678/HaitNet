@@ -16,7 +16,7 @@ build_app() {
 build_app macosx macOS "arm64 x86_64"
 mac="$work/macosx/HaitNet.app"
 plutil -lint "$mac/Contents/Info.plist"
-lipo -verify_arch arm64 x86_64 "$mac/Contents/MacOS/HaitNet"
+lipo "$mac/Contents/MacOS/HaitNet" -verify_arch arm64 x86_64
 codesign --force --sign - --timestamp=none "$mac"
 codesign --verify --strict --verbose=2 "$mac"
 ditto -c -k --keepParent "$mac" "$export_dir/HaitNet-macOS-universal.zip"
@@ -24,7 +24,7 @@ ditto -c -k --keepParent "$mac" "$export_dir/HaitNet-macOS-universal.zip"
 build_app iphoneos iOS arm64
 ios="$work/iphoneos/HaitNet.app"
 plutil -lint "$ios/Info.plist"
-lipo -verify_arch arm64 "$ios/HaitNet"
+lipo "$ios/HaitNet" -verify_arch arm64
 stage="$(mktemp -d "$work/stage.XXXXXX")"
 mkdir -p "$stage/Payload"
 ditto "$ios" "$stage/Payload/HaitNet.app"

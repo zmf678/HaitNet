@@ -57,12 +57,19 @@ private struct Dashboard: View {
                 credentials
                 controls
                 if !model.history.isEmpty {
-                    DisclosureGroup("连接记录", isExpanded: $showLog) {
+                    DisclosureGroup(isExpanded: $showLog) {
                         VStack(alignment: .leading, spacing: 10) {
                             ForEach(Array(model.history.enumerated()), id: \.offset) { entry in
                                 Text(entry.element).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 10)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("连接记录").font(.callout.weight(.medium))
+                            if !showLog, let last = model.history.first {
+                                Text(last).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                            }
+                        }
                     }.padding(16).background(surface, in: RoundedRectangle(cornerRadius: 16))
                 }
                 Text("请仅在可信校园 Wi-Fi 使用。学校认证采用 HTTP，账号和密码会通过未加密的连接发给校方。")
