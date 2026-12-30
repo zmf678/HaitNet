@@ -8,7 +8,11 @@ HaitNet 为河南工学院学生网提供校园网 Portal 认证，支持 Window
 
 <img src="docs/preview_android_phone.png" width="320" alt="HaitNet Android 主界面" />
 
-## iPhone、iPad 与 Mac
+## iPhone / iPad 快捷指令
+
+不安装 App 即可使用，无需个人签名。用 Safari 下载 [校园网登录](https://github.com/zmf678/HaitNet/releases/download/shortcuts-v1.0.0/HaitNet-Login.shortcut) 或 [学校认证页入口](https://github.com/zmf678/HaitNet/releases/download/shortcuts-v1.0.0/HaitNet-Portal.shortcut)，在「文件」中点开并添加。登录版每次手动输入账号和密码。学校使用 HTTP，请只在可信校园网操作。[添加步骤、二维码与隐私说明](shortcuts/README.md)
+
+## iPhone、iPad 与 Mac 原生应用
 
 Apple 版使用当前 Wi-Fi 的 IPv4 核对学校门户会话，支持一键认证、保存账号到钥匙串和可选自动登录。iOS / iPadOS 16 及以上在前台运行，macOS 13 及以上兼容 Intel 和 Apple 芯片。iOS 真机需要签名，详情见 [Apple 安装说明](apple/README.md)。
 

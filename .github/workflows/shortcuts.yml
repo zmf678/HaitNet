@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   shortcuts:
-    runs-on: macos-15-intel
+    runs-on: macos-26-intel
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
@@ -44,3 +44,6 @@ jobs:
       - name: Compare installed actions with local compilation
         working-directory: shortcuts
         run: python3 build.py build/compiler/cherri --compare build/verified
+      - name: Exercise exported workflows with simulated network responses
+        working-directory: shortcuts
+        run: python3 test_flows.py build/verified
