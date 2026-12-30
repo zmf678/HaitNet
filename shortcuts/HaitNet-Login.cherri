@@ -1,0 +1,188 @@
+#define glyph wifi
+#define color green
+#include 'actions/network'
+#include 'actions/text'
+#include 'actions/web'
+action 'text.match' checkPattern(text pattern: 'WFMatchTextPattern', text input: 'WFInput')
+
+comment('HaitNet 校园网登录 · 1.0.0。手动运行，登录时仅使用学校的 HTTP 门户，不写文件、剪贴板或密码。请在可信的 HAIT-Student 中使用。')
+const wifi = getWifiDetail("Network Name")
+const student = checkPattern('^HAIT-Student(?:-(?:5G-)?[0-9]+)?$', "{wifi}")
+if !student {
+    alert("请先连接河南工学院 HAIT-Student 学生网。无法读取 Wi-Fi 名称时，可改用 HaitNet-Portal 在学校网页登录。", "未识别到学生网")
+    stop()
+}
+const ip = getLocalIP()
+const valid = checkPattern('^(?!0\.|127\.|169\.254\.)(?:[0-9]{1,3}\.){3}[0-9]{1,3}$', ip)
+if !valid {
+    alert("请等 Wi-Fi 获取 IPv4 地址后再运行。", "未取得可用地址")
+    stop()
+}
+const page = text("http://211.69.15.10:6060/portalReceiveAction.do?wlanuserip={ip}&wlanacname=HAIT-SR8808")
+const suffix = menu "{wifi} · 选择运营商登录，或先检测外网" {
+    item "本地账号":
+        text("@gxylocal")
+    item "中国移动":
+        text("@gxyyd")
+    item "中国联通":
+        text("@gxylt")
+    item "中国电信":
+        text("@gxydx")
+    item "只检测外网":
+        const probe = downloadURL("http://www.msftconnecttest.com/connecttest.txt")
+        const result = getText(probe)
+        if result == "Microsoft Connect Test" {
+            alert("设备可访问微软检测页。若要确认校园网通路，请留意蜂窝数据或 VPN 是否开启。", "检测通过")
+        } else {
+            alert("可能仍需登录或检测页暂时不可达。本次未提交账号。", "未确认联网")
+        }
+        stop()
+    item "打开学校认证页":
+        openURL(page)
+        stop()
+}
+const selection = checkPattern('^@(?:gxylocal|gxyyd|gxylt|gxydx)$', "{suffix}")
+if !selection {
+    stop()
+}
+
+const init = downloadURL("http://211.69.15.10:6060/PortalJsonAction.do?wlanuserip={ip}&wlanacname=HAIT-SR8808&viewStatus=1", {"Referer": "{page}"})
+const payload = getDictionary(init)
+const form = getValue(payload, "portalForm")
+const config = getValue(payload, "portalconfig")
+const server = getValue(payload, "serverForm")
+if !form {
+    alert("没有取得会话。若仍需登录，请使用学校认证页。", "未提交账号")
+    stop()
+}
+if !config {
+    alert("缺少学校门户配置，请使用学校认证页。", "未提交账号")
+    stop()
+}
+if !server {
+    alert("缺少学校服务器信息，请使用学校认证页。", "未提交账号")
+    stop()
+}
+const sessionIP = getValue(form, "wlanuserip")
+const matchedIP = text("{sessionIP}")
+if matchedIP != ip {
+    alert("门户返回的 IP 与本机不一致，请重连校园 Wi-Fi 后重试。", "未提交账号")
+    stop()
+}
+const controller = getValue(form, "wlanacname")
+const ac = text("{controller}")
+if ac != "HAIT-SR8808" {
+    alert("未识别到学校控制器，请检查当前 Wi-Fi。", "未提交账号")
+    stop()
+}
+const ras = getValue(payload, "authByRas")
+const dropMac = getValue(payload, "dropMacAuth")
+const selectionFlag = getValue(config, "checkOnlineFlag")
+const passcode = getValue(config, "listpasscode")
+const normal = checkPattern('(?i)^(?:false|no|否|0|假|关闭)?[|](?:false|no|否|0|假|关闭)?[|](?:0|false|否|no)?[|]0?$', "{ras}|{dropMac}|{selectionFlag}|{passcode}")
+if !normal {
+    alert("门户要求额外验证或会话选择，请在学校网页中完成。", "请使用网页登录")
+    openURL(page)
+    stop()
+}
+
+const serverIP = getValue(server, "serverip")
+const serverParam = urlEncode("{serverIP}")
+const portalVer = getValue(server, "portalVer")
+const versionParam = urlEncode("{portalVer}")
+const pageID = getValue(config, "id")
+const idParam = urlEncode("{pageID}")
+const stamp = getValue(config, "timestamp")
+const timeParam = urlEncode("{stamp}")
+const uuid = getValue(config, "uuid")
+const sessionParam = urlEncode("{uuid}")
+if !sessionParam {
+    alert("未获得学校会话编号，请使用学校认证页。", "未提交账号")
+    stop()
+}
+
+const account = prompt("学号或校园网账号（不带运营商后缀）", "Text", "", false)
+const username = trimWhitespace("{account}")
+const validUser = checkPattern('^[A-Za-z0-9._]{1,80}$', username)
+if !validUser {
+    alert("请检查学号，不要填写运营商后缀。", "账号格式有误")
+    stop()
+}
+const password = prompt("输入校园网密码。输入框可能明文显示，校方 HTTP 传输未加密。仅在可信校园网使用，取消可退出。", "Text", "", false)
+const validPassword = checkPattern('^\S+$', "{password}")
+if !validPassword {
+    alert("密码不能为空或包含空白字符。特殊情况请使用学校认证页。", "未提交账号")
+    stop()
+}
+const userID = text("{username}{suffix}")
+const checkWifi = getWifiDetail("Network Name")
+const wifiNow = text("{checkWifi}")
+const firstWifi = text("{wifi}")
+if wifiNow != firstWifi {
+    alert("Wi-Fi 已变化，请重新运行。", "已停止")
+    stop()
+}
+const ipNow = getLocalIP()
+if ipNow != ip {
+    alert("IP 已变化，请重新运行。", "已停止")
+    stop()
+}
+const rules = jsonRequest("http://211.69.15.36:8080/ext/check-password/complexity", "POST", {"userId": "{userID}", "password": "{password}", "requireSpecialChar": false, "minLength": 8, "maxLength": 200, "minCharTypeCount": 3, "requireLowerCase": false, "requireUpperCase": false, "requireDigit": false}, {"Referer": "{page}"})
+const policy = getDictionary(rules)
+const policyResult = getValue(policy, "result")
+const policyData = getValue(policy, "data")
+const passed = getValue(policyData, "passed")
+const ok = checkPattern('(?i)^1[|](?:true|yes|是|1|真|开启)$', "{policyResult}|{passed}")
+if !ok {
+    alert("密码规则检查未通过或未得到确认。请在学校认证页查看改密或验证要求。", "未继续登录")
+    stop()
+}
+
+const userParam = urlEncode(userID)
+const passParam = urlEncode("{password}")
+const ssid = getValue(form, "ssid")
+const ssidParam = if ssid {
+    urlEncode("{ssid}")
+} else {
+    text("")
+}
+const vlan = getValue(form, "vlan")
+const vlanParam = if vlan {
+    urlEncode("{vlan}")
+} else {
+    text("")
+}
+const mac = getValue(form, "mac")
+const macParam = if mac {
+    urlEncode("{mac}")
+} else {
+    text("")
+}
+const portalType = getValue(payload, "portaltypeDefaultVal")
+const typeParam = if portalType {
+    urlEncode("{portalType}")
+} else {
+    text("")
+}
+
+const beforeSubmit = getWifiDetail("Network Name")
+const finalWifi = text("{beforeSubmit}")
+if finalWifi != firstWifi {
+    alert("Wi-Fi 已变化，未继续登录。", "已停止")
+    stop()
+}
+const finalIP = getLocalIP()
+if finalIP != ip {
+    alert("IP 已变化，未继续登录。", "已停止")
+    stop()
+}
+const auth = downloadURL("http://211.69.15.10:6060/quickauth.do?userid={userParam}&passwd={passParam}&wlanuserip={ip}&wlanacname=HAIT-SR8808&wlanacIp={serverParam}&ssid={ssidParam}&vlan={vlanParam}&mac={macParam}&version={versionParam}&portalpageid={idParam}&timestamp={timeParam}&uuid={sessionParam}&portaltype={typeParam}&hostname=&bindCtrlId=", {"Referer": "{page}"})
+const reply = getDictionary(auth)
+const code = getValue(reply, "code")
+const status = text("{code}")
+if status == "0" {
+    alert("学校已接受认证。请等待几秒放行，如需复查可再运行并选择「只检测外网」。", "校园网认证成功")
+} else {
+    alert("未收到成功确认，未自动重试。请先检测外网，再核对账号、密码和运营商，或用学校认证页处理。", "请检查连接")
+}
+stop()
