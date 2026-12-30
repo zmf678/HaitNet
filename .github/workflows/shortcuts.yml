@@ -30,11 +30,14 @@ jobs:
         working-directory: shortcuts
         run: |
           mkdir -p build/verified
+          xcrun swiftc ShareKey.swift -o build/share-key
           for path in dist/*.shortcut; do
             name=$(basename "$path" .shortcut)
             test "$(head -c 4 "$path")" = AEA1
             mkdir -p "build/$name"
-            aa extract -i "$path" -d "build/$name" -include-path Shortcut.wflow
+            build/share-key "$path" "build/$name.pub"
+            aea decrypt -i "$path" -o "build/$name.aar" -sign-pub "build/$name.pub"
+            aa extract -i "build/$name.aar" -d "build/$name" -include-path Shortcut.wflow
             plutil -lint "build/$name/Shortcut.wflow"
             cp "build/$name/Shortcut.wflow" "build/verified/$name.plist"
           done
