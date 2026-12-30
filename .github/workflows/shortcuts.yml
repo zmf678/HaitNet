@@ -36,8 +36,7 @@ jobs:
             test "$(head -c 4 "$path")" = AEA1
             mkdir -p "build/$name"
             build/share-key "$path" "build/$name.pub"
-            pub=$(base64 -i "build/$name.pub" | tr -d '\n')
-            aea decrypt -i "$path" -o "build/$name.aar" -sign-pub "base64:$pub"
+            aea decrypt -i "$path" -o "build/$name.aar" -sign-pub "build/$name.pub"
             aa extract -i "build/$name.aar" -d "build/$name" -include-path Shortcut.wflow
             plutil -lint "build/$name/Shortcut.wflow"
             cp "build/$name/Shortcut.wflow" "build/verified/$name.plist"

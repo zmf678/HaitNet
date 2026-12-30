@@ -2,6 +2,7 @@
 // The separate Apple Archive check uses this public key to validate the signed workflow.
 import Foundation
 import Security
+import CryptoKit
 
 enum Invalid: Error { case file, certificate, trust, key }
 
@@ -21,5 +22,6 @@ guard SecTrustCreateWithCertificates(chain as CFArray, SecPolicyCreateBasicX509(
       let trust = reference, SecTrustEvaluateWithError(trust, nil) else { throw Invalid.trust }
 guard let key = SecCertificateCopyKey(chain[0]), let external = SecKeyCopyExternalRepresentation(key, nil)
     else { throw Invalid.key }
-try (external as Data).write(to: URL(fileURLWithPath: CommandLine.arguments[2]))
+let signingKey = try P256.Signing.PublicKey(x963Representation: external as Data)
+try (signingKey.pemRepresentation + "\n").write(toFile: CommandLine.arguments[2], atomically: true, encoding: .utf8)
 print("Validated share certificate chain")
