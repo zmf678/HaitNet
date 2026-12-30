@@ -1,0 +1,242 @@
+// !$*UTF8*$!
+{
+  archiveVersion = 1;
+  classes = {};
+  objectVersion = 56;
+  objects = {
+    463DBC13D7AEC69F7E4FF73E = {
+      isa = PBXFileReference;
+      path = "Portal.swift";
+      sourceTree = "<group>";
+      lastKnownFileType = "sourcecode.swift";
+    };
+    4A9348204FC0DE9E38B9D797 = {
+      isa = PBXFileReference;
+      path = "Device.swift";
+      sourceTree = "<group>";
+      lastKnownFileType = "sourcecode.swift";
+    };
+    2D480A5E8CB5528B7DAE6B38 = {
+      isa = PBXFileReference;
+      path = "Assistant.swift";
+      sourceTree = "<group>";
+      lastKnownFileType = "sourcecode.swift";
+    };
+    4D7AD56F84C4C52A18F7F493 = {
+      isa = PBXFileReference;
+      path = "HaitNetApp.swift";
+      sourceTree = "<group>";
+      lastKnownFileType = "sourcecode.swift";
+    };
+    8BF729FFE074CAEE622C0292 = {
+      isa = PBXFileReference;
+      path = "Assets.xcassets";
+      sourceTree = "<group>";
+      lastKnownFileType = "folder.assetcatalog";
+    };
+    B6C285A3141A786F27118A2B = {
+      isa = PBXFileReference;
+      path = "Info-iOS.plist";
+      sourceTree = "<group>";
+      lastKnownFileType = "text.plist.xml";
+    };
+    1DA5C9647EFFA512336A5BE7 = {
+      isa = PBXBuildFile;
+      fileRef = 463DBC13D7AEC69F7E4FF73E;
+    };
+    7E884698C1667552B6775C11 = {
+      isa = PBXBuildFile;
+      fileRef = 4A9348204FC0DE9E38B9D797;
+    };
+    A0A3D5352BA985BE37D24C26 = {
+      isa = PBXBuildFile;
+      fileRef = 2D480A5E8CB5528B7DAE6B38;
+    };
+    0F3AE6386B3989330EB7C797 = {
+      isa = PBXBuildFile;
+      fileRef = 4D7AD56F84C4C52A18F7F493;
+    };
+    3752CBF3EFBD6CF0D335859F = {
+      isa = PBXBuildFile;
+      fileRef = 8BF729FFE074CAEE622C0292;
+    };
+    155BDDF484F2E5C87578027C = {
+      isa = PBXSourcesBuildPhase;
+      buildActionMask = 2147483647;
+      files = (1DA5C9647EFFA512336A5BE7, 7E884698C1667552B6775C11, A0A3D5352BA985BE37D24C26, 0F3AE6386B3989330EB7C797, );
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+    D58F834CFF87D69B15ADCB03 = {
+      isa = PBXFrameworksBuildPhase;
+      buildActionMask = 2147483647;
+      files = ();
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+    EE94EA6F54F1DBC365646954 = {
+      isa = PBXResourcesBuildPhase;
+      buildActionMask = 2147483647;
+      files = (3752CBF3EFBD6CF0D335859F, );
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+    7D9E39BD2B00268161401946 = {
+      isa = PBXFileReference;
+      explicitFileType = "wrapper.application";
+      includeInIndex = 0;
+      path = "HaitNet.app";
+      sourceTree = "BUILT_PRODUCTS_DIR";
+    };
+    FCFD09F2366276203B934679 = {
+      isa = XCBuildConfiguration;
+      name = Debug;
+      buildSettings = { PRODUCT_NAME = HaitNet; SDKROOT = iphoneos; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; CODE_SIGN_STYLE = Automatic; PRODUCT_BUNDLE_IDENTIFIER = "com.zmf678.HaitNet.ios"; CURRENT_PROJECT_VERSION = 1; MARKETING_VERSION = "1.0.0"; INFOPLIST_FILE = "HaitNet/Info-iOS.plist"; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; GENERATE_INFOPLIST_FILE = NO; SWIFT_VERSION = "5.0"; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks"; TARGETED_DEVICE_FAMILY = "1,2"; IPHONEOS_DEPLOYMENT_TARGET = "16.0"; SUPPORTS_MACCATALYST = NO; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; DEBUG_INFORMATION_FORMAT = dwarf; SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG; };
+    };
+    B62A515A30488CD79CFAF5DE = {
+      isa = XCBuildConfiguration;
+      name = Release;
+      buildSettings = { PRODUCT_NAME = HaitNet; SDKROOT = iphoneos; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; CODE_SIGN_STYLE = Automatic; PRODUCT_BUNDLE_IDENTIFIER = "com.zmf678.HaitNet.ios"; CURRENT_PROJECT_VERSION = 1; MARKETING_VERSION = "1.0.0"; INFOPLIST_FILE = "HaitNet/Info-iOS.plist"; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; GENERATE_INFOPLIST_FILE = NO; SWIFT_VERSION = "5.0"; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks"; TARGETED_DEVICE_FAMILY = "1,2"; IPHONEOS_DEPLOYMENT_TARGET = "16.0"; SUPPORTS_MACCATALYST = NO; SWIFT_OPTIMIZATION_LEVEL = "-O"; DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym"; };
+    };
+    7FAE557054123630504BD106 = {
+      isa = XCConfigurationList;
+      buildConfigurations = (FCFD09F2366276203B934679, B62A515A30488CD79CFAF5DE, );
+      defaultConfigurationIsVisible = 0;
+      defaultConfigurationName = Release;
+    };
+    355F5E74848522DB14281270 = {
+      isa = PBXNativeTarget;
+      buildConfigurationList = 7FAE557054123630504BD106;
+      buildPhases = (155BDDF484F2E5C87578027C, D58F834CFF87D69B15ADCB03, EE94EA6F54F1DBC365646954, );
+      buildRules = ();
+      dependencies = ();
+      name = "HaitNet-iOS";
+      productName = HaitNet;
+      productReference = 7D9E39BD2B00268161401946;
+      productType = "com.apple.product-type.application";
+    };
+    7F5113729ADA656790D6C1DB = {
+      isa = PBXFileReference;
+      path = "Info-macOS.plist";
+      sourceTree = "<group>";
+      lastKnownFileType = "text.plist.xml";
+    };
+    AF3BD625A85C48CC6702CE7D = {
+      isa = PBXBuildFile;
+      fileRef = 463DBC13D7AEC69F7E4FF73E;
+    };
+    FAB5765524FA8909EA909625 = {
+      isa = PBXBuildFile;
+      fileRef = 4A9348204FC0DE9E38B9D797;
+    };
+    B996D261E75F4DA93F854167 = {
+      isa = PBXBuildFile;
+      fileRef = 2D480A5E8CB5528B7DAE6B38;
+    };
+    8A1B61DE89DE69436353D09C = {
+      isa = PBXBuildFile;
+      fileRef = 4D7AD56F84C4C52A18F7F493;
+    };
+    9D70D7E95A7A59511D7A3C02 = {
+      isa = PBXBuildFile;
+      fileRef = 8BF729FFE074CAEE622C0292;
+    };
+    27D9B13062565E74814ED359 = {
+      isa = PBXSourcesBuildPhase;
+      buildActionMask = 2147483647;
+      files = (AF3BD625A85C48CC6702CE7D, FAB5765524FA8909EA909625, B996D261E75F4DA93F854167, 8A1B61DE89DE69436353D09C, );
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+    901D2A25C784FD6CDB4C71F2 = {
+      isa = PBXFrameworksBuildPhase;
+      buildActionMask = 2147483647;
+      files = ();
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+    ED0CC39B43D29E42DCCC94B3 = {
+      isa = PBXResourcesBuildPhase;
+      buildActionMask = 2147483647;
+      files = (9D70D7E95A7A59511D7A3C02, );
+      runOnlyForDeploymentPostprocessing = 0;
+    };
+    5760DE8E157FA10F2691CAB0 = {
+      isa = PBXFileReference;
+      explicitFileType = "wrapper.application";
+      includeInIndex = 0;
+      path = "HaitNet.app";
+      sourceTree = "BUILT_PRODUCTS_DIR";
+    };
+    CDEE12242FFA6E1C45D3E69E = {
+      isa = XCBuildConfiguration;
+      name = Debug;
+      buildSettings = { PRODUCT_NAME = HaitNet; SDKROOT = macosx; SUPPORTED_PLATFORMS = macosx; CODE_SIGN_STYLE = Automatic; PRODUCT_BUNDLE_IDENTIFIER = "com.zmf678.HaitNet.macos"; CURRENT_PROJECT_VERSION = 1; MARKETING_VERSION = "1.0.0"; INFOPLIST_FILE = "HaitNet/Info-macOS.plist"; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; GENERATE_INFOPLIST_FILE = NO; SWIFT_VERSION = "5.0"; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks"; MACOSX_DEPLOYMENT_TARGET = "13.0"; ENABLE_HARDENED_RUNTIME = YES; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; DEBUG_INFORMATION_FORMAT = dwarf; SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG; };
+    };
+    1D88E1D4C4168148D331B2B5 = {
+      isa = XCBuildConfiguration;
+      name = Release;
+      buildSettings = { PRODUCT_NAME = HaitNet; SDKROOT = macosx; SUPPORTED_PLATFORMS = macosx; CODE_SIGN_STYLE = Automatic; PRODUCT_BUNDLE_IDENTIFIER = "com.zmf678.HaitNet.macos"; CURRENT_PROJECT_VERSION = 1; MARKETING_VERSION = "1.0.0"; INFOPLIST_FILE = "HaitNet/Info-macOS.plist"; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; GENERATE_INFOPLIST_FILE = NO; SWIFT_VERSION = "5.0"; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks"; MACOSX_DEPLOYMENT_TARGET = "13.0"; ENABLE_HARDENED_RUNTIME = YES; SWIFT_OPTIMIZATION_LEVEL = "-O"; DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym"; };
+    };
+    27689C062A5DD65F2083135E = {
+      isa = XCConfigurationList;
+      buildConfigurations = (CDEE12242FFA6E1C45D3E69E, 1D88E1D4C4168148D331B2B5, );
+      defaultConfigurationIsVisible = 0;
+      defaultConfigurationName = Release;
+    };
+    AED6B7AA2A0511A9BBCAAE2A = {
+      isa = PBXNativeTarget;
+      buildConfigurationList = 27689C062A5DD65F2083135E;
+      buildPhases = (27D9B13062565E74814ED359, 901D2A25C784FD6CDB4C71F2, ED0CC39B43D29E42DCCC94B3, );
+      buildRules = ();
+      dependencies = ();
+      name = "HaitNet-macOS";
+      productName = HaitNet;
+      productReference = 5760DE8E157FA10F2691CAB0;
+      productType = "com.apple.product-type.application";
+    };
+    41CF6794BA4200B839C53531 = {
+      isa = PBXGroup;
+      children = (463DBC13D7AEC69F7E4FF73E, 4A9348204FC0DE9E38B9D797, 2D480A5E8CB5528B7DAE6B38, 4D7AD56F84C4C52A18F7F493, 8BF729FFE074CAEE622C0292, B6C285A3141A786F27118A2B, 7F5113729ADA656790D6C1DB, );
+      path = HaitNet;
+      sourceTree = "<group>";
+    };
+    586A866F990AB55E36DECFFF = {
+      isa = PBXGroup;
+      children = (7D9E39BD2B00268161401946, 5760DE8E157FA10F2691CAB0, );
+      name = Products;
+      sourceTree = "<group>";
+    };
+    4813494D137E1631BBA301D5 = {
+      isa = PBXGroup;
+      children = (41CF6794BA4200B839C53531, 586A866F990AB55E36DECFFF, );
+      sourceTree = "<group>";
+    };
+    433548979C024CC63B5F3B8D = {
+      isa = XCBuildConfiguration;
+      name = Debug;
+      buildSettings = { CLANG_ENABLE_MODULES = YES; SWIFT_COMPILATION_MODE = wholemodule; ALWAYS_SEARCH_USER_PATHS = NO; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; DEBUG_INFORMATION_FORMAT = dwarf; SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG; };
+    };
+    B800A40FDE6F0A0218D9BCD2 = {
+      isa = XCBuildConfiguration;
+      name = Release;
+      buildSettings = { CLANG_ENABLE_MODULES = YES; SWIFT_COMPILATION_MODE = wholemodule; ALWAYS_SEARCH_USER_PATHS = NO; SWIFT_OPTIMIZATION_LEVEL = "-O"; DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym"; };
+    };
+    5CCF46DA6BC0CC2F27C3DB68 = {
+      isa = XCConfigurationList;
+      buildConfigurations = (433548979C024CC63B5F3B8D, B800A40FDE6F0A0218D9BCD2, );
+      defaultConfigurationIsVisible = 0;
+      defaultConfigurationName = Release;
+    };
+    244210E48437B6556980A702 = {
+      isa = PBXProject;
+      attributes = { BuildIndependentTargetsInParallel = YES; LastUpgradeCheck = 1600; };
+      buildConfigurationList = 5CCF46DA6BC0CC2F27C3DB68;
+      compatibilityVersion = "Xcode 14.0";
+      developmentRegion = "zh_CN";
+      hasScannedForEncodings = 0;
+      knownRegions = ("zh_CN", Base, );
+      mainGroup = 4813494D137E1631BBA301D5;
+      productRefGroup = 586A866F990AB55E36DECFFF;
+      projectDirPath = "";
+      projectRoot = "";
+      targets = (355F5E74848522DB14281270, AED6B7AA2A0511A9BBCAAE2A, );
+    };
+  };
+  rootObject = 244210E48437B6556980A702;
+}

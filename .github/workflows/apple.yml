@@ -28,10 +28,8 @@ jobs:
           xcrun swiftc -parse-as-library apple/HaitNet/Portal.swift apple/Tests/PortalChecks.swift -o "$RUNNER_TEMP/portal-checks"
           "$RUNNER_TEMP/portal-checks"
       - name: Compile, test and package
-        if: hashFiles('apple/build.sh') != ''
         run: bash apple/build.sh
       - uses: actions/upload-artifact@v4
-        if: hashFiles('apple/build.sh') != ''
         with:
           name: HaitNet-Apple
           path: apple/build/export/*
