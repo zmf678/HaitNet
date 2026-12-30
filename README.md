@@ -1,14 +1,18 @@
 # HaitNet · 河南工学院校园网助手
 
-HaitNet 是一款 Windows 和 Android 应用。可查看附近 Wi-Fi，连接学生网络，并使用已保存的账号完成校园网 Portal 认证。
+HaitNet 为河南工学院学生网提供校园网 Portal 认证，支持 Windows、Android、iPhone、iPad 和 Mac。
 
-[下载 Windows 和 Android 版](https://github.com/zmf678/HaitNet/releases/latest) · [使用说明](HaitNet-校园网助手.md) · [MIT 许可证](LICENSE)
+[下载 Windows 和 Android 版](https://github.com/zmf678/HaitNet/releases/latest) · [Apple 版安装与签名](apple/README.md) · [使用说明](HaitNet-校园网助手.md) · [MIT 许可证](LICENSE)
 
 ![HaitNet Windows 主界面](docs/preview_windows.png)
 
 <img src="docs/preview_android_phone.png" width="320" alt="HaitNet Android 主界面" />
 
-## 使用
+## iPhone、iPad 与 Mac
+
+Apple 版使用当前 Wi-Fi 的 IPv4 核对学校门户会话，支持一键认证、保存账号到钥匙串和可选自动登录。iOS / iPadOS 16 及以上在前台运行，macOS 13 及以上兼容 Intel 和 Apple 芯片。iOS 真机需要签名，详情见 [Apple 安装说明](apple/README.md)。
+
+## Windows 与 Android 使用方法
 
 1. 输入学号、校园网密码并选择运营商，再点「一键连接」。已连接任何受支持的 `HAIT-Student` 网络时，应用会识别当前 Wi-Fi 并从该网卡发起认证。
 2. 需要加入其他网络时，可点击「查找 Wi-Fi」并选择具体网络。也可以保存常用 Wi-Fi 前缀，供应用查找可连接的网络。Android 可能弹出系统确认，受保护的 Wi-Fi 由系统界面处理。

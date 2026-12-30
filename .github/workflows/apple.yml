@@ -12,7 +12,8 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
+    # Exercise the same universal app on Intel in the development branch and Apple silicon on main.
+    runs-on: ${{ github.ref_name == 'feature/apple-client' && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
