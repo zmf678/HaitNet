@@ -1,0 +1,20 @@
+#define glyph wifi
+#define color teal
+#include 'actions/network'
+#include 'actions/web'
+action 'text.match' checkPattern(text pattern: 'WFMatchTextPattern', text input: 'WFInput')
+
+comment('河南工学院 · 打开认证页 1.0.0。仅读取本机 IPv4，确认后用浏览器打开学校门户。不读取密码、不切换 Wi-Fi。')
+const ip = getLocalIP()
+const valid = checkPattern('^(?!0\.|127\.|169\.254\.)(?:[0-9]{1,3}\.){3}[0-9]{1,3}$', ip)
+if !valid {
+    alert("请先连接 HAIT-Student，等 Wi-Fi 取得 IPv4 地址后再运行。", "未取得可用地址")
+    stop()
+}
+confirm("请确认已连接可信的 HAIT-Student 学生网。本机地址为 {ip}。学校使用 HTTP，登录时信息未加密。", "打开河南工学院认证页？")
+const current = getLocalIP()
+if current != ip {
+    alert("网络已变化，请重新运行。", "已停止")
+    stop()
+}
+openURL("http://211.69.15.10:6060/portalReceiveAction.do?wlanuserip={ip}&wlanacname=HAIT-SR8808")

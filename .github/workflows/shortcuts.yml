@@ -1,0 +1,49 @@
+name: Package HaitNet shortcuts
+on:
+  push:
+    branches: [main, feature/ios-shortcuts]
+    paths:
+      - "shortcuts/**"
+      - ".github/workflows/shortcuts.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  shortcuts:
+    runs-on: macos-26-intel
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch pinned Cherri compiler
+        working-directory: shortcuts
+        run: |
+          mkdir -p build/compiler
+          curl -fsSL --retry 3 https://github.com/electrikmilk/cherri/releases/download/v3.0.1/cherri_darwin-x86_64.zip -o build/compiler.zip
+          echo "6df180ff1f0145a68b11a1e145b76bab021cdb9b3d8bcb5cd76a66cd656fa138  build/compiler.zip" | shasum -a 256 -c -
+          unzip -q build/compiler.zip -d build/compiler
+          chmod +x build/compiler/cherri
+      - name: Inspect shared shortcuts with Apple Archive
+        working-directory: shortcuts
+        run: |
+          mkdir -p build/verified
+          xcrun swiftc ShareKey.swift -o build/share-key
+          for path in dist/*.shortcut; do
+            name=$(basename "$path" .shortcut)
+            test "$(head -c 4 "$path")" = AEA1
+            mkdir -p "build/$name"
+            build/share-key "$path" "build/$name.pub"
+            aea decrypt -i "$path" -o "build/$name.aar" -sign-pub "build/$name.pub"
+            aa extract -i "build/$name.aar" -d "build/$name" -include-path Shortcut.wflow
+            plutil -lint "build/$name/Shortcut.wflow"
+            cp "build/$name/Shortcut.wflow" "build/verified/$name.plist"
+          done
+      - name: Compare installed actions with local compilation
+        working-directory: shortcuts
+        run: python3 build.py build/compiler/cherri --compare build/verified
+      - name: Exercise exported workflows with simulated network responses
+        working-directory: shortcuts
+        run: python3 test_flows.py build/verified
