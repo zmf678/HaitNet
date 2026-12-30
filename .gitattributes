@@ -7,3 +7,5 @@
 *.sh text eol=lf
 *.pbxproj text eol=lf
 *.plist text eol=lf
+*.cherri text eol=lf
+*.shortcut binary

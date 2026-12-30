@@ -1,0 +1,49 @@
+name: Package HaitNet shortcuts
+on:
+  push:
+    branches: [main, feature/ios-shortcuts]
+    paths:
+      - "shortcuts/**"
+      - ".github/workflows/shortcuts.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  shortcuts:
+    runs-on: macos-15-intel
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch pinned Cherri compiler
+        working-directory: shortcuts
+        run: |
+          mkdir -p build/compiler
+          curl -fsSL --retry 3 https://github.com/electrikmilk/cherri/releases/download/v3.0.1/cherri_darwin-x86_64.zip -o build/compiler.zip
+          echo "6df180ff1f0145a68b11a1e145b76bab021cdb9b3d8bcb5cd76a66cd656fa138  build/compiler.zip" | shasum -a 256 -c -
+          unzip -q build/compiler.zip -d build/compiler
+          chmod +x build/compiler/cherri
+      - name: Build and check workflows
+        working-directory: shortcuts
+        run: python3 build.py build/compiler/cherri
+      - name: Prepare Apple share files
+        working-directory: shortcuts
+        run: |
+          mkdir -p build/export
+          for path in build/*.shortcut; do
+            name=$(basename "$path")
+            plutil -lint "$path"
+            /usr/bin/shortcuts sign --mode anyone --input "$path" --output "build/export/$name"
+            test -s "build/export/$name"
+            test "$(head -c 4 "build/export/$name")" = AEA1
+          done
+          cd build/export && shasum -a 256 *.shortcut > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HaitNet-Shortcuts
+          path: shortcuts/build/export/*
+          if-no-files-found: error
+          retention-days: 14
