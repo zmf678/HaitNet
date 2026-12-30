@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -23,6 +23,10 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
           xcrun --sdk macosx --show-sdk-version
+      - name: Exercise portal decisions offline
+        run: |
+          xcrun swiftc -parse-as-library apple/HaitNet/Portal.swift apple/Tests/PortalChecks.swift -o "$RUNNER_TEMP/portal-checks"
+          "$RUNNER_TEMP/portal-checks"
       - name: Compile, test and package
         if: hashFiles('apple/build.sh') != ''
         run: bash apple/build.sh
