@@ -12,8 +12,7 @@ permissions:
 
 jobs:
   build:
-    # Exercise the same universal app on Intel in the development branch and Apple silicon on main.
-    runs-on: ${{ github.ref_name == 'feature/apple-client' && 'macos-15-intel' || 'macos-15' }}
+    runs-on: macos-15-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -36,8 +35,18 @@ jobs:
           path: apple/build/export/*
           if-no-files-found: error
           retention-days: 14
-      - name: Launch on Mac and iPhone simulator
-        run: bash apple/smoke.sh
+      - name: Launch macOS application
+        timeout-minutes: 2
+        run: bash apple/smoke.sh mac
+      - name: Start iPhone simulator
+        timeout-minutes: 3
+        run: bash apple/smoke.sh prepare
+      - name: Compile iPhone simulator application
+        timeout-minutes: 5
+        run: bash apple/smoke.sh build
+      - name: Launch on iPhone simulator
+        timeout-minutes: 6
+        run: bash apple/smoke.sh launch
       - uses: actions/upload-artifact@v4
         with:
           name: Apple-Preview
