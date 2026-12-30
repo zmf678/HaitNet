@@ -1,0 +1,35 @@
+name: Build Apple apps
+on:
+  push:
+    branches: [main, feature/apple-client]
+    paths:
+      - 'apple/**'
+      - '.github/workflows/apple.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check development tools
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun --sdk macosx --show-sdk-version
+      - name: Compile, test and package
+        if: hashFiles('apple/build.sh') != ''
+        run: bash apple/build.sh
+      - uses: actions/upload-artifact@v4
+        if: hashFiles('apple/build.sh') != ''
+        with:
+          name: HaitNet-Apple
+          path: apple/build/export/*
+          if-no-files-found: error
+          retention-days: 14
