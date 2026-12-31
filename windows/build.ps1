@@ -1,4 +1,5 @@
 ﻿# 编译 Windows 桌面版（单文件 exe，依赖系统自带 .NET Framework 4.8）
+param([switch]$Test)
 $ErrorActionPreference = "Stop"
 
 $framework = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319"
@@ -17,6 +18,7 @@ if ($files.Count -eq 0) { throw "src 目录下没有 .cs 文件" }
 $refs = @(
     "/r:System.dll",
     "/r:System.Core.dll",
+    "/r:System.Xml.dll",
     "/r:$framework\System.Runtime.dll",
     "/r:$framework\System.Runtime.WindowsRuntime.dll",
     "/r:$metadata\Windows.Foundation.winmd",
@@ -42,3 +44,13 @@ if ($LASTEXITCODE -ne 0) { throw "编译失败，退出码 $LASTEXITCODE" }
 
 $exe = Get-Item "$out\HaitNet.exe"
 Write-Host ("编译成功: {0}  ({1:N0} 字节)" -f $exe.FullName, $exe.Length) -ForegroundColor Green
+
+if ($Test) {
+    $checks = Join-Path $out "RecoveryChecks.exe"
+    $testArgs = @("/nologo", "/target:exe", "/codepage:65001", "/main:HaitNet.RecoveryChecks",
+        "/out:$checks") + $refs + $files + @("$root\tests\RecoveryChecks.cs")
+    & $csc $testArgs
+    if ($LASTEXITCODE -ne 0) { throw "Recovery checks compilation failed" }
+    & $checks
+    if ($LASTEXITCODE -ne 0) { throw "Recovery checks failed" }
+}

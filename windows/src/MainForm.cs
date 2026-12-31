@@ -238,6 +238,7 @@ namespace HaitNet
             accountCard.Controls.Add(line);
             _swAuto = AddSwitch(accountCard, "自动登录", 22, 234);
             _startup = AddSwitch(accountCard, "开机启动", 178, 234);
+            AddLabel(accountCard, "网关持续异常时自动重连 Wi-Fi", 328, 234, 179, 25, 8.5F, Ui.Muted, false);
             _btnSave = AddButton(accountCard, "保存设置", 22, 279, 230, 42, false,
                 delegate { if (SaveForm()) Logger.Info("账号与设置已保存"); });
             _btnSave.FillColor = Ui.Tint;
@@ -680,25 +681,57 @@ namespace HaitNet
         }
 
         private void RecoverLink(CampusWifi wifi, Account account, string prefix, GatewayState state,
-            CancellationToken stop)
+            CancellationToken stop, CheckRound round)
         {
             if (!_config.AutoLogin) { _recovery.Reset(); return; }
-            if (!_recovery.Observe(wifi, account, state, DateTime.UtcNow)) return;
+            RecoveryAction action = _recovery.Observe(wifi, account, state, DateTime.UtcNow);
+            if (action == RecoveryAction.Wait) return;
             stop.ThrowIfCancellationRequested();
             var current = NetInfo.ReadWifi(prefix, wifi.Ssid);
             if (!NetInfo.SameLink(wifi, current) || !current.DhcpEnabled || current.WindowsInternet == true ||
-                !NetworkRecovery.Fault(NetInfo.Gateway(current)) || !_config.AutoLogin || _config.Active != account ||
-                _config.SsidPrefix != prefix || IsDisposed)
+                !_config.AutoLogin || _config.Active != account || _config.SsidPrefix != prefix || IsDisposed)
             {
                 _recovery.Reset();
                 return;
             }
+            GatewayState verified = NetInfo.Gateway(current);
+            if (state != verified || !NetworkRecovery.Fault(verified)) { _recovery.Reset(); return; }
             stop.ThrowIfCancellationRequested();
-            Stage("正在续租校园网 IP", current);
-            _recovery.RecordRenewal(DateTime.UtcNow);
-            Logger.Info("校园网连续三次出现地址或网关异常，正在自动续租 DHCP");
-            if (NetInfo.RenewDhcp(current)) Logger.Info("续租命令已完成，将重新检查校园网");
-            else Logger.Warn("自动续租未完成，可选择「重连 Wi-Fi」");
+            if (action == RecoveryAction.Renew)
+            {
+                Stage("正在续租校园网 IP", current);
+                Logger.Info("校园网连续三次出现地址或网关异常，正在自动续租 DHCP");
+                bool completed = NetInfo.RenewDhcp(current);
+                bool unreachable = state == GatewayState.Unreachable;
+                _recovery.RecordRenewal(DateTime.UtcNow, unreachable ? current : null, account);
+                if (completed) Logger.Info("续租命令已完成，将重新检查校园网");
+                else Logger.Warn("续租命令未完成，将重新检查校园网");
+                return;
+            }
+
+            _recovery.Reset();
+            if (verified != GatewayState.Unreachable || current.WindowsInternet != false) return;
+            Stage("正在重连校园 Wi-Fi", current);
+            bool requested = NetInfo.Reconnect(current, prefix, delegate(CampusWifi latest)
+            {
+                // 在断开前最后核实网络、用户操作和登录设置，不用续租前的缓存决定是否重连。
+                if (!latest.DhcpEnabled || latest.WindowsInternet != false ||
+                    NetInfo.Gateway(latest) != GatewayState.Unreachable || !_config.AutoLogin ||
+                    _config.Active != account || _config.SsidPrefix != prefix || IsDisposed ||
+                    stop.IsCancellationRequested) return false;
+                _recovery.RecordReconnect(DateTime.UtcNow);
+                round.ReconnectAttempted = true;
+                Logger.Info("续租后两次复查网关仍不可达，正在自动重连原校园 Wi-Fi");
+                return true;
+            });
+            if (!requested)
+            {
+                Logger.Warn(round.ReconnectAttempted ? "自动重连请求未完成，请在系统中检查 Wi-Fi" :
+                    "未断开 Wi-Fi，请检查当前网络和已保存的校园网配置");
+                return;
+            }
+            Logger.Info("系统已受理重连请求，正在复查连接");
+            round.ReconnectRequested = true;
         }
 
         private static bool SameAccount(Account a, Account b)
@@ -725,6 +758,7 @@ namespace HaitNet
             public NetworkCheck After;
             public bool ConfirmedLoss;
             public bool Holding;
+            public bool ReconnectAttempted, ReconnectRequested;
             public string LinkFault = "";
             public bool Conflict;
             public bool SameNetwork = true;
@@ -795,6 +829,8 @@ namespace HaitNet
                 next = _retrySeconds;
                 Notice(result.Message + "，" + next + " 秒后复查", true);
             }
+            else if (round.ReconnectAttempted)
+                _lastNotice = ""; // 已记录请求结果。下一轮以实际网络状态为准。
             else if (round.Holding)
                 Notice("认证已通过，正在等待外网放行，暂不重复提交");
             else if (round.LinkFault.Length > 0)
@@ -935,7 +971,7 @@ namespace HaitNet
                         if (campus && wifi.Address == null && authenticate && hasAccount)
                         {
                             round.LinkFault = NetInfo.DescribeGateway(GatewayState.NoAddress);
-                            RecoverLink(wifi, account, prefix, GatewayState.NoAddress, stop);
+                            RecoverLink(wifi, account, prefix, GatewayState.NoAddress, stop, round);
                         }
                         if (campus && wifi.Address != null)
                         {
@@ -946,7 +982,8 @@ namespace HaitNet
                             GatewayState gateway = check.Online && !diagnose ? GatewayState.Unknown : NetInfo.Gateway(wifi);
                             bool badGateway = NetworkRecovery.Fault(gateway) && !check.Online &&
                                 check.Verdict != NetworkVerdict.CampusPortal;
-                            if (check.Online || check.Verdict == NetworkVerdict.CampusPortal || session == blocked ||
+                            if (check.Online) _recovery.VerifiedOnline();
+                            else if (check.ReceivedHttp || session == blocked ||
                                 session == pendingSession || wifi.WindowsInternet == true) _recovery.Reset();
                             if (diagnose || check.Summary.Length > 0)
                                 Logger.Detail("联网检测：" + check.Details + (check.Online && !diagnose ? "" :
@@ -1002,12 +1039,21 @@ namespace HaitNet
                                 check.Verdict != NetworkVerdict.CampusPortal)
                             {
                                 // 直连门户也未收到响应。再次取样，避免使用登录前已过期的网关状态。
+                                GatewayState initialGateway = gateway;
                                 gateway = NetInfo.Gateway(wifi);
                                 if (NetworkRecovery.Fault(gateway))
                                 {
                                     round.LinkFault = NetInfo.DescribeGateway(gateway);
                                     status = "等待网关恢复";
-                                    RecoverLink(wifi, account, prefix, gateway, stop);
+                                    if (gateway == initialGateway && !check.ReceivedHttp && !client.Submitted &&
+                                        session != blocked && session != pendingSession)
+                                        RecoverLink(wifi, account, prefix, gateway, stop, round);
+                                    else _recovery.Reset();
+                                    if (round.ReconnectRequested)
+                                    {
+                                        round.LinkFault = "";
+                                        status = "等待校园网重连";
+                                    }
                                     break;
                                 }
                             }
@@ -1037,6 +1083,7 @@ namespace HaitNet
                                 Logger.Detail("认证后复查：" + round.After.Details);
                                 if (round.After.Online)
                                 {
+                                    _recovery.VerifiedOnline();
                                     if (!accepted)
                                         result = new LoginResult(LoginState.Online, "认证响应未确认，复查已联网，停止重试");
                                     status = "已联网";
@@ -1092,6 +1139,12 @@ namespace HaitNet
                         bool submitted = client != null && client.Submitted;
                         _nextCheck = DateTime.Now.AddSeconds(!SameAccount(account, _config.Active) || prefix != _config.SsidPrefix ? 0 :
                             ScheduleNextCheck(wifi, session, result, status, manual, delay, round));
+                        if (round.ReconnectAttempted)
+                        {
+                            // 让原配置先完成关联，避免自动选网抢先连接其他 SSID。
+                            _nextWifiJoin = DateTime.Now.AddSeconds(30);
+                            _nextCheck = DateTime.MinValue;
+                        }
                         RenderStatus(status, wifi, status == "已联网");
                         if (_manualQueued && submitted && !_queuedRepair && !_queuedReconnect &&
                             (_queuedSsid.Length == 0 || _queuedSsid == wifi.Ssid) &&

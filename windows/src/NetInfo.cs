@@ -25,6 +25,7 @@ namespace HaitNet
         public IPAddress Address;
         public bool? WindowsInternet;
         public int InterfaceIndex;
+        public Guid InterfaceId;
         public bool DhcpEnabled;
 
         public bool IsCampus(string prefix, string target = "")
@@ -146,7 +147,7 @@ namespace HaitNet
 
         private static CampusWifi ReadLink(NetworkInterface adapter, string ssid)
         {
-            var wifi = new CampusWifi { Interface = adapter.Name, Ssid = ssid };
+            var wifi = new CampusWifi { Interface = adapter.Name, Ssid = ssid, InterfaceId = new Guid(adapter.Id) };
             IPInterfaceProperties props = adapter.GetIPProperties();
             if (adapter.Supports(NetworkInterfaceComponent.IPv4))
             {

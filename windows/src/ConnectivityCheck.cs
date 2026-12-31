@@ -12,7 +12,7 @@ using System.Text.RegularExpressions;
 namespace HaitNet
 {
     internal enum ProbeTarget { Primary, Microsoft, Apple }
-    internal enum ProbeResult { Passed, Portal, Failed }
+    internal enum ProbeResult { Passed, Portal, Failed, UnexpectedHttp }
     internal enum NetworkVerdict { Online, CampusPortal, WindowsOnly, Unreachable }
 
     internal sealed class NetworkCheck
@@ -20,13 +20,15 @@ namespace HaitNet
         public readonly NetworkVerdict Verdict;
         public readonly string Summary;
         public readonly string Details;
+        public readonly bool ReceivedHttp;
         public bool Online { get { return Verdict == NetworkVerdict.Online; } }
 
-        public NetworkCheck(NetworkVerdict verdict, string summary, string details)
+        public NetworkCheck(NetworkVerdict verdict, string summary, string details, bool receivedHttp = false)
         {
             Verdict = verdict;
             Summary = summary;
             Details = details;
+            ReceivedHttp = receivedHttp;
         }
     }
 
@@ -101,7 +103,7 @@ namespace HaitNet
                     var verdict = ClassifyProbe(target, status, response.Headers["Location"], body);
                     detail = "HTTP " + status + (verdict == ProbeResult.Passed ? " 通过" :
                         verdict == ProbeResult.Portal ? " 校园登录页" : " 非预期响应");
-                    return verdict;
+                    return verdict == ProbeResult.Failed ? ProbeResult.UnexpectedHttp : verdict;
                 }
             }
             catch (WebException ex)
@@ -109,6 +111,7 @@ namespace HaitNet
                 var http = ex.Response as HttpWebResponse;
                 detail = http == null ? ex.Status.ToString() : "HTTP " + (int)http.StatusCode;
                 if (ex.Response != null) ex.Response.Close();
+                if (http != null) return ProbeResult.UnexpectedHttp;
             }
             catch (SocketException ex) { detail = ex.SocketErrorCode.ToString(); }
             catch (IOException) { detail = "读取失败"; }
@@ -167,7 +170,7 @@ namespace HaitNet
             string[] names = { "主检测", "备用", "HTTPS" };
             var details = new string[names.Length];
             int launched = 0, portals = 0, nextLaunch = 0;
-            bool primaryPortal = false;
+            bool primaryPortal = false, receivedHttp = false;
             NetworkVerdict verdict = wifi.WindowsInternet == true ? NetworkVerdict.WindowsOnly : NetworkVerdict.Unreachable;
             string summary = wifi.WindowsInternet == true ? "检测异常，Windows 仍报告在线" : "三项检测均未通过";
             using (var finish = new CancellationTokenSource())
@@ -191,6 +194,7 @@ namespace HaitNet
                         Probe item = pending[done].Result;
                         pending.RemoveAt(done);
                         details[(int)item.Target] = item.Detail;
+                        receivedHttp |= item.Result != ProbeResult.Failed;
                         if (item.Result == ProbeResult.Passed && !(item.Target == ProbeTarget.Microsoft && primaryPortal))
                         {
                             verdict = NetworkVerdict.Online;
@@ -215,7 +219,7 @@ namespace HaitNet
             for (int i = 0; i < launched; i++)
                 trace.Add(names[i] + " " + (details[i] ?? (clock.ElapsedMilliseconds >= CheckBudgetMs ? "总时限到期" : "提前结束")));
             trace.Add("合计 " + clock.ElapsedMilliseconds + " ms");
-            return new NetworkCheck(verdict, summary, string.Join("，", trace));
+            return new NetworkCheck(verdict, summary, string.Join("，", trace), receivedHttp);
         }
     }
 }

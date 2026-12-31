@@ -63,34 +63,43 @@ namespace HaitNet
 
         public static bool SameLink(CampusWifi first, CampusWifi second)
         {
-            return first.InterfaceIndex == second.InterfaceIndex && first.Interface == second.Interface &&
+            return first.InterfaceId == second.InterfaceId && first.InterfaceIndex == second.InterfaceIndex && first.Interface == second.Interface &&
                 first.Ssid == second.Ssid && Equals(first.Address, second.Address) && first.Gateway == second.Gateway;
         }
 
-        // 仅从用户确认的手动操作调用。先核对权限和已有配置，不能重连时交给系统界面。
-        public static bool Reconnect(CampusWifi original, string prefix)
+        public static bool Reconnect(CampusWifi original, string prefix, Func<CampusWifi, bool> allow = null)
         {
-            if (original.InterfaceIndex <= 0 || !SafeInterface(original.Interface) || !CampusWifi.IsSsid(original.Ssid) ||
-                !original.IsCampus(CampusWifi.DefaultPrefix)) return false;
-            int code;
-            string adapter = " interface=\"" + original.Interface + "\"";
-            string name = " name=\"" + original.Ssid + "\"";
-            Run("netsh", "wlan show interfaces", 3000, out code);
-            if (code != 0) return false;
-            Run("netsh", "wlan show profile" + name + adapter, 3000, out code);
-            if (code != 0 || !SameLink(original, ReadWifi(prefix, original.Ssid))) return false;
-            Run("netsh", "wlan disconnect" + adapter, 4000, out code);
-            if (code != 0) return false;
-            Thread.Sleep(700);
-            var current = ReadWifi(prefix, original.Ssid);
-            if (current.Ssid.Length != 0) return current.Ssid == original.Ssid && current.Interface == original.Interface;
-            if (current.Interface != original.Interface) return false;
-            Run("netsh", "wlan connect" + name + " ssid=\"" + original.Ssid + "\"" + adapter, 5000, out code);
-            return code == 0;
+            if (original.InterfaceIndex <= 0 || !SafeInterface(original.Interface) ||
+                !CampusWifi.IsSsid(original.Ssid) || !original.IsCampus(CampusWifi.DefaultPrefix)) return false;
+            using (var saved = SavedWifi.Open(original))
+            {
+                if (saved == null) return false;
+                var latest = ReadWifi(prefix, original.Ssid);
+                if (!SameLink(original, latest) || (allow != null && !allow(latest))) return false;
+                // 操作过程中关闭窗口，也要先向系统交回原配置，避免进程恰好在断开后退出。
+                var worker = Thread.CurrentThread;
+                bool background = worker.IsBackground;
+                try
+                {
+                    worker.IsBackground = false;
+                    if (!saved.Disconnect()) return false;
+                    for (int i = 0; i < 30; i++)
+                    {
+                        Thread.Sleep(100);
+                        int state = saved.State();
+                        if (state == 4) return saved.Connect();
+                        if (state != 1 && state != 3) return false; // 已切网或接口消失。
+                    }
+                    return false;
+                }
+                finally { worker.IsBackground = background; }
+            }
         }
     }
 
-    // 只有连接工作线程访问此状态。账号、网卡、SSID、IPv4 或网关变化后重新采样。
+    internal enum RecoveryAction { Wait, Renew, Reconnect }
+
+    // 只有连接工作线程访问此状态。保留跨网络的冷却时间，切网时丢弃故障采样。
     internal sealed class NetworkRecovery
     {
         private CampusWifi _failed;
@@ -98,6 +107,9 @@ namespace HaitNet
         private int _count;
         private DateTime _lastFailure;
         private DateTime _nextRenew;
+        private DateTime _nextReconnect;
+        private bool _afterRenew;
+        private bool _waitForInternet;
 
         public static bool Fault(GatewayState state)
         {
@@ -109,28 +121,52 @@ namespace HaitNet
             _failed = null;
             _account = null;
             _count = 0;
+            _afterRenew = false;
         }
 
-        public bool Observe(CampusWifi wifi, Account account, GatewayState state, DateTime now)
+        public void VerifiedOnline()
+        {
+            Reset();
+            _waitForInternet = false;
+        }
+
+        public RecoveryAction Observe(CampusWifi wifi, Account account, GatewayState state, DateTime now)
         {
             if (!Fault(state) || account == null || wifi.InterfaceIndex <= 0 || !wifi.DhcpEnabled ||
                 !wifi.IsCampus(CampusWifi.DefaultPrefix) || wifi.WindowsInternet == true)
             {
                 Reset();
-                return false;
+                return RecoveryAction.Wait;
             }
             if (_failed == null || _account != account || !NetInfo.SameLink(_failed, wifi) ||
-                (now - _lastFailure).TotalSeconds > 45) Reset();
+                now < _lastFailure || (now - _lastFailure).TotalSeconds > 45 ||
+                (_afterRenew && (state != GatewayState.Unreachable || wifi.WindowsInternet != false))) Reset();
             _failed = wifi;
             _account = account;
             _lastFailure = now;
-            return ++_count >= 3 && now >= _nextRenew;
+            _count++;
+            if (_afterRenew && _count >= 2 && !_waitForInternet && now >= _nextReconnect)
+                return RecoveryAction.Reconnect;
+            return _count >= 3 && now >= _nextRenew ? RecoveryAction.Renew : RecoveryAction.Wait;
         }
 
-        public void RecordRenewal(DateTime now)
+        public void RecordRenewal(DateTime now, CampusWifi wifi = null, Account account = null)
         {
             Reset();
             _nextRenew = now.AddMinutes(5);
+            if (wifi == null || account == null || wifi.WindowsInternet != false || _waitForInternet ||
+                wifi.Address == null || wifi.Gateway.Length == 0 || now < _nextReconnect) return;
+            _failed = wifi;
+            _account = account;
+            _lastFailure = now;
+            _afterRenew = true;
+        }
+
+        public void RecordReconnect(DateTime now)
+        {
+            Reset();
+            _nextReconnect = now.AddMinutes(15);
+            _waitForInternet = true;
         }
     }
 }
